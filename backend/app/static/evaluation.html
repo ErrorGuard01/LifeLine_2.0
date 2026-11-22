@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LifeLine | Research Evaluation & SDG Alignment</title>
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- FontAwesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <!-- Chart.js for Figures 5.1 & 5.2 -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: 'Inter', sans-serif; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col antialiased">
+
+  <!-- Header -->
+  <header class="bg-white border-b border-slate-200 px-6 py-3.5 flex flex-wrap justify-between items-center gap-3 sticky top-0 z-30 shadow-sm">
+    <div class="flex items-center space-x-3">
+      <a href="/" class="w-9 h-9 rounded-xl bg-red-600 flex items-center justify-center text-white font-bold shadow-lg shadow-red-600/30">
+        <i class="fa-solid fa-heart-pulse"></i>
+      </a>
+      <div>
+        <h1 class="text-base font-bold text-slate-900 leading-none">LifeLine Research Evaluation</h1>
+        <p class="text-xs text-slate-500 mt-0.5">Chapters 5, 6 & 7: Experimental Validation & SDG Impact</p>
+      </div>
+    </div>
+
+    <!-- Navigation Buttons -->
+    <div class="flex items-center space-x-3">
+      <a href="/" class="bg-white hover:bg-slate-100 text-slate-700 py-2 px-3.5 rounded-xl text-xs font-semibold border border-slate-300 shadow-sm transition flex items-center gap-1.5">
+        <i class="fa-solid fa-house text-slate-400"></i> Citizen Portal
+      </a>
+      <a href="/admin" class="bg-white hover:bg-slate-100 text-slate-700 py-2 px-3.5 rounded-xl text-xs font-semibold border border-slate-300 shadow-sm transition flex items-center gap-1.5">
+        <i class="fa-solid fa-shield-halved text-red-500"></i> Command Center
+      </a>
+      <a href="/track" class="bg-white hover:bg-slate-100 text-slate-700 py-2 px-3.5 rounded-xl text-xs font-semibold border border-slate-300 shadow-sm transition flex items-center gap-1.5">
+        <i class="fa-solid fa-location-crosshairs text-amber-500"></i> Rescue Tracker
+      </a>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="flex-grow max-w-7xl w-full mx-auto px-6 py-8 space-y-8">
+
+    <!-- Hero Card -->
+    <div class="bg-gradient-to-r from-slate-900 via-slate-800 to-red-950 text-white rounded-3xl p-8 shadow-xl border border-slate-800 space-y-3">
+      <div class="inline-flex items-center gap-2 bg-red-500/20 text-red-300 text-xs px-3 py-1 rounded-full border border-red-500/30 font-semibold">
+        <i class="fa-solid fa-flask"></i> Chapter 5: Experimental Results & Benchmarks
+      </div>
+      <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight">
+        Life Line Evaluation & Comparative Baseline Analysis
+      </h2>
+      <p class="text-xs sm:text-sm text-slate-300 max-w-3xl leading-relaxed">
+        Empirical validation on Flood, Fire, and Earthquake scenarios. Evaluated against traditional manual call-center triage across classification accuracy, duplicate resolution, and response time reduction.
+      </p>
+    </div>
+
+    <!-- Table 5.1 Performance Metric Cards -->
+    <div class="space-y-3">
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-2">
+        <i class="fa-solid fa-table-list text-red-500"></i> Table 5.1: Performance Results (Life Line Prototype Scale)
+      </h3>
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-center">
+          <div class="text-[11px] font-semibold text-slate-500">Priority Accuracy</div>
+          <div class="text-2xl font-black text-emerald-600 mt-1">93.4%</div>
+          <div class="text-[10px] text-slate-400 mt-0.5">5-Level Triage</div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-center">
+          <div class="text-[11px] font-semibold text-slate-500">Precision (P)</div>
+          <div class="text-2xl font-black text-blue-600 mt-1">92.8%</div>
+          <div class="text-[10px] text-slate-400 mt-0.5">Correct Predictions</div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-center">
+          <div class="text-[11px] font-semibold text-slate-500">Recall (R)</div>
+          <div class="text-2xl font-black text-indigo-600 mt-1">91.9%</div>
+          <div class="text-[10px] text-slate-400 mt-0.5">Completeness Rate</div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-center">
+          <div class="text-[11px] font-semibold text-slate-500">F1-Score</div>
+          <div class="text-2xl font-black text-amber-600 mt-1">92.3%</div>
+          <div class="text-[10px] text-slate-400 mt-0.5">Harmonic Mean</div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-center">
+          <div class="text-[11px] font-semibold text-slate-500">Duplicate Accuracy</div>
+          <div class="text-2xl font-black text-purple-600 mt-1">89.7%</div>
+          <div class="text-[10px] text-slate-400 mt-0.5">S = &alpha;T + &beta;I + &gamma;G</div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-center">
+          <div class="text-[11px] font-semibold text-slate-500">Response Time Red.</div>
+          <div class="text-2xl font-black text-red-600 mt-1">38.6%</div>
+          <div class="text-[10px] text-slate-400 mt-0.5">Faster Dispatch</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Figures 5.1 & 5.2 -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <!-- Figure 5.1 -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+        <div class="flex justify-between items-start">
+          <div>
+            <h4 class="font-bold text-slate-900 text-sm">Figure 5.1: Priority Classification Accuracy</h4>
+            <p class="text-xs text-slate-500">Life Line (93.4%) vs. Traditional Manual Triage (Estimated 65.0%)</p>
+          </div>
+          <span class="text-xs font-mono font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+            +28.4% pt
+          </span>
+        </div>
+        <div class="h-64">
+          <canvas id="chartAcc"></canvas>
+        </div>
+      </div>
+
+      <!-- Figure 5.2 -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+        <div class="flex justify-between items-start">
+          <div>
+            <h4 class="font-bold text-slate-900 text-sm">Figure 5.2: Relative Rescue Response Time</h4>
+            <p class="text-xs text-slate-500">Normalized Baseline (100.0%) vs. Life Line (61.4%)</p>
+          </div>
+          <span class="text-xs font-mono font-bold text-red-600 bg-red-50 px-2.5 py-1 rounded-lg border border-red-200">
+            -38.6% Time
+          </span>
+        </div>
+        <div class="h-64">
+          <canvas id="chartTime"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- Table 5.2 Capability Comparison -->
+    <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+      <h4 class="font-bold text-slate-900 text-sm flex items-center gap-2">
+        <i class="fa-solid fa-code-compare text-blue-500"></i> Table 5.2: Comparison with State-of-the-Art (Capability Matrix)
+      </h4>
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-50 text-slate-700 font-bold uppercase border-b border-slate-200">
+            <tr>
+              <th class="p-3">Method / Author</th>
+              <th class="p-3">Year</th>
+              <th class="p-3">Verification</th>
+              <th class="p-3">Dispatch / Opt.</th>
+              <th class="p-3">Offline-First</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 text-slate-700 font-medium">
+            <tr>
+              <td class="p-3">Beeravelly</td>
+              <td class="p-3">2024</td>
+              <td class="p-3">Vision only</td>
+              <td class="p-3 text-slate-400">No</td>
+              <td class="p-3 text-slate-400">No</td>
+            </tr>
+            <tr>
+              <td class="p-3">Öcal and Torun</td>
+              <td class="p-3">2025</td>
+              <td class="p-3 text-slate-400">No</td>
+              <td class="p-3">Edge AI</td>
+              <td class="p-3 text-slate-400">No</td>
+            </tr>
+            <tr>
+              <td class="p-3">Pu et al.</td>
+              <td class="p-3">2025</td>
+              <td class="p-3 text-slate-400">No</td>
+              <td class="p-3">Yes</td>
+              <td class="p-3 text-slate-400">No</td>
+            </tr>
+            <tr>
+              <td class="p-3">Alappat</td>
+              <td class="p-3">2026</td>
+              <td class="p-3">Text only</td>
+              <td class="p-3 text-slate-400">No</td>
+              <td class="p-3 text-slate-400">No</td>
+            </tr>
+            <tr class="bg-red-50/60 font-bold text-slate-900">
+              <td class="p-3 text-red-700">Proposed (Life Line)</td>
+              <td class="p-3">2026</td>
+              <td class="p-3 text-emerald-700">Multimodal (NLP + YOLO + Whisper)</td>
+              <td class="p-3 text-emerald-700">Yes [O(n log n + E log V)]</td>
+              <td class="p-3 text-emerald-700">Yes (Local Storage + SMS)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Chapter 6: Societal Impact & SDGs -->
+    <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+      <h4 class="font-bold text-slate-900 text-sm flex items-center gap-2">
+        <i class="fa-solid fa-earth-americas text-emerald-600"></i> Chapter 6: UN Sustainable Development Goals (SDG) Alignment
+      </h4>
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+        <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+          <div class="font-bold text-amber-700">Primary: SDG 11 (Target 11.5)</div>
+          <p class="text-slate-600 leading-relaxed">
+            Aims to significantly reduce deaths, injured persons, and direct economic losses caused by disasters by routing resources to critical Level 5 incidents first.
+          </p>
+        </div>
+        <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+          <div class="font-bold text-emerald-700">Secondary: SDGs 3 & 9</div>
+          <p class="text-slate-600 leading-relaxed">
+            SDG 3 (Good Health): Advance notice of incoming patients with capacity-aware hospital selection. SDG 9: Resilient offline-first digital communication.
+          </p>
+        </div>
+        <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+          <div class="font-bold text-blue-700">Secondary: SDGs 13 & 17</div>
+          <p class="text-slate-600 leading-relaxed">
+            SDG 13 (Climate Action): Strengthens adaptive capacity against climate-induced floods and fires. SDG 17: Links citizens, rescuers, hospitals, and authorities on one platform.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Chapter 7: Universal Human Values -->
+    <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3">
+      <h4 class="font-bold text-slate-900 text-sm flex items-center gap-2">
+        <i class="fa-solid fa-hand-holding-heart text-pink-500"></i> Chapter 7: Universal Human Values & Harmony with Nature
+      </h4>
+      <p class="text-xs text-slate-600 leading-relaxed">
+        Life Line demonstrates mutual fulfillment across the four natural orders: <strong>Human Order</strong> (lives protected through equitable 5-level prioritization), <strong>Material Order</strong> (fuel and relief supplies conserved by eliminating duplicate dispatches), and <strong>Plant & Animal Orders</strong> (curbing the spread of environmental destruction through rapid fire and flood containment).
+      </p>
+    </div>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="bg-white border-t border-slate-200 text-center py-6 text-xs text-slate-500">
+    <div class="max-w-7xl mx-auto px-6 flex flex-wrap justify-between items-center gap-4">
+      <div>© 2026 LifeLine Research & Evaluation Platform. AKGEC, Ghaziabad.</div>
+      <div class="flex space-x-4 text-slate-600 font-medium">
+        <a href="/" class="hover:text-slate-900">Citizen Portal</a>
+        <a href="/admin" class="hover:text-slate-900">Command Center</a>
+        <a href="/track" class="hover:text-slate-900">Track Rescue</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Chart.js Figure 5.1
+    new Chart(document.getElementById('chartAcc').getContext('2d'), {
+      type: 'bar',
+      data: {
+        labels: ['Life Line (Proposed)', 'Traditional Call-Center Triage'],
+        datasets: [{
+          data: [93.4, 65.0],
+          backgroundColor: ['#059669', '#2563eb'],
+          borderRadius: 8
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          y: { beginAtZero: true, max: 100, ticks: { color: '#64748b' } },
+          x: { ticks: { color: '#1e293b', font: { weight: 'bold' } } }
+        }
+      }
+    });
+
+    // Chart.js Figure 5.2
+    new Chart(document.getElementById('chartTime').getContext('2d'), {
+      type: 'bar',
+      data: {
+        labels: ['Traditional Baseline', 'Life Line (Proposed)'],
+        datasets: [{
+          data: [100.0, 61.4],
+          backgroundColor: ['#64748b', '#dc2626'],
+          borderRadius: 8
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          y: { beginAtZero: true, max: 120, ticks: { color: '#64748b' } },
+          x: { ticks: { color: '#1e293b', font: { weight: 'bold' } } }
+        }
+      }
+    });
+  </script>
+</body>
+</html>

@@ -3,7 +3,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, FileResponse
 
 from backend.app.core.config import settings
 from backend.app.database import engine, Base
@@ -19,7 +19,8 @@ from backend.app.routers import (
     hospitals,
     volunteers,
     analytics,
-    evaluation
+    evaluation,
+    lifeline_api
 )
 
 # Initialize database tables
@@ -40,16 +41,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Static and Templates
+# Static and Uploads
 static_dir = os.path.join(os.path.dirname(__file__), "static")
+uploads_dir = os.path.join(static_dir, "uploads")
 templates_dir = os.path.join(os.path.dirname(__file__), "templates")
 os.makedirs(static_dir, exist_ok=True)
+os.makedirs(uploads_dir, exist_ok=True)
 os.makedirs(templates_dir, exist_ok=True)
 
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
+app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
 templates = Jinja2Templates(directory=templates_dir)
 
-# Register API Routers
+# Register Unified LifeLine API Router (/api/...)
+app.include_router(lifeline_api.router, prefix="/api")
+
+# Register V1 API Routers (/api/v1/...)
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(reports.router, prefix=settings.API_V1_STR)
 app.include_router(incidents.router, prefix=settings.API_V1_STR)
@@ -80,7 +87,33 @@ def health_check():
         }
     }
 
-@app.get("/", response_class=HTMLResponse)
-def serve_portal(request: Request):
-    """Serves the complete multi-stakeholder Life Line interactive hub."""
-    return templates.TemplateResponse("index.html", {"request": request, "project_name": settings.PROJECT_NAME})
+# HTML Pages (LifeLine Interface)
+@app.get("/", response_class=FileResponse)
+def serve_index():
+    """Serves the LifeLine Citizen Emergency Reporting & Rescue Platform."""
+    index_path = os.path.join(static_dir, "index.html")
+    if os.path.exists(index_path):
+        return FileResponse(index_path)
+    return HTMLResponse("<h1>LifeLine System Initializing...</h1>")
+
+@app.get("/track", response_class=FileResponse)
+def serve_track():
+    """Serves the Live Dispatch & Rescue Fleet Tracker."""
+    return FileResponse(os.path.join(static_dir, "track.html"))
+
+@app.get("/admin", response_class=FileResponse)
+def serve_admin():
+    """Serves the Emergency Command & Authority Control Center."""
+    return FileResponse(os.path.join(static_dir, "admin.html"))
+
+@app.get("/incident", response_class=FileResponse)
+@app.get("/admin-incident", response_class=FileResponse)
+def serve_incident_detail():
+    """Serves the Incident Deep-Dive & Manual Dispatch Workspace."""
+    return FileResponse(os.path.join(static_dir, "admin-incident.html"))
+
+@app.get("/evaluation", response_class=FileResponse)
+def serve_evaluation():
+    """Serves the Academic Research Performance & Evaluation Dashboard."""
+    return FileResponse(os.path.join(static_dir, "evaluation.html"))
+

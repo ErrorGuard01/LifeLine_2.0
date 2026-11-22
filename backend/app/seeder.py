@@ -2,26 +2,30 @@ import json
 from datetime import datetime
 from sqlalchemy.orm import Session
 from backend.app.database import engine, SessionLocal, Base
-from backend.app.models.models import User, Incident, Report, Hospital, RescueTeam, VolunteerTask, DispatchMission
+from backend.app.models.models import (
+    User, Incident, Report, Hospital, RescueTeam, VolunteerTask, DispatchMission,
+    EmergencyStation, Unit, Shelter
+)
 from backend.app.routers.auth import hash_password
 
 def seed_database():
-    """Seed sample users, hospitals, rescue teams, incidents, and tasks."""
+    """Seed comprehensive Life Line project report & enterprise stations/units/incidents."""
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
 
     try:
-        # Check if already seeded
-        if db.query(User).first() is not None:
-            print("Database already seeded.")
+        # Check if stations exist
+        if db.query(EmergencyStation).first() is not None:
+            print("Database stations already seeded.")
             return
 
-        print("Seeding database with Life Line project report data...")
+        print("Seeding database with Life Line stations, units, shelters, incidents, and users...")
 
         # 1. Users
         users = [
+            User(email="admin@lifeline.org", hashed_password=hash_password("lifeline@2026"), full_name="Incident Commander (Command Center)", role="authority", phone="+91 98765 43210"),
             User(email="commander@lifeline.org", hashed_password=hash_password("commander123"), full_name="Dr. Sunil Kumar (Incident Commander)", role="authority", phone="+91 98765 43210"),
-            User(email="rescuer@lifeline.org", hashed_password=hash_password("rescuer123"), full_name="Vijay Katiyar (NDRF Team Leader)", role="rescuer", phone="+91 98765 43211"),
+            User(email="rescuer@lifeline.org", hashed_password=hash_password("rescuer123"), full_name="Vijay Katiyar (NDRF Lead)", role="rescuer", phone="+91 98765 43211"),
             User(email="hospital@lifeline.org", hashed_password=hash_password("hospital123"), full_name="Dr. Rahul Sharma (Chief Trauma Officer)", role="hospital", phone="+91 98765 43212"),
             User(email="volunteer@lifeline.org", hashed_password=hash_password("volunteer123"), full_name="Priyanshu Kushwaha (Volunteer Coordinator)", role="volunteer", phone="+91 98765 43213"),
             User(email="citizen@lifeline.org", hashed_password=hash_password("citizen123"), full_name="Pranshu (Citizen Reporter)", role="citizen", phone="+91 98765 43214"),
@@ -29,7 +33,185 @@ def seed_database():
         db.add_all(users)
         db.flush()
 
-        # 2. Hospitals (Capacity-aware recommendation)
+        # 2. Emergency Response Stations
+        stations = [
+            EmergencyStation(
+                station_code="STATION-FIRE-01",
+                name="Ghaziabad Central Fire & Disaster Rescue Station",
+                station_type="Fire & Hazmat Rescue",
+                address="GT Road, Sector 1, Industrial Area, Ghaziabad",
+                contact_number="+91 120-2734101",
+                latitude=28.6792,
+                longitude=77.4975,
+                stockpile_supplies="24x Heavy Foam Cannons, 12x Hydraulic Cutters, 6x Thermal Sensors, 8x Telescopic Ladders, 100x Fire Suits",
+                status="ACTIVE"
+            ),
+            EmergencyStation(
+                station_code="STATION-MED-01",
+                name="District Emergency Trauma & Medical Care Depot",
+                station_type="Trauma & Emergency Medical Services",
+                address="Hindon Hospital Road, Near District MMG Hospital, Ghaziabad",
+                contact_number="+91 120-2825102",
+                latitude=28.6710,
+                longitude=77.5080,
+                stockpile_supplies="50x Medical Oxygen Cylinders, 25x Ventilators, 40x Defibrillators, 200x Critical Trauma Packs",
+                status="ACTIVE"
+            ),
+            EmergencyStation(
+                station_code="STATION-BOAT-01",
+                name="Hindon River Flood Rescue & Evacuation Base",
+                station_type="Water & Flood Evacuation Depot",
+                address="Hindon River Barrage Post, Riverfront Bypass, Ghaziabad",
+                contact_number="+91 120-2863103",
+                latitude=28.6730,
+                longitude=77.5180,
+                stockpile_supplies="15x Motorized Inflatable Rescue Boats, 150x Certified Lifejackets, 40x Diving Kits, 30x Ring Buoys",
+                status="ACTIVE"
+            ),
+            EmergencyStation(
+                station_code="STATION-NDRF-01",
+                name="8th Battalion NDRF Regional Disaster Rescue Depot",
+                station_type="Urban Search & Structural Collapse Extrication",
+                address="Govindpuram NDRF Complex, Hapur Road, Ghaziabad",
+                contact_number="+91 120-2782104",
+                latitude=28.6870,
+                longitude=77.4850,
+                stockpile_supplies="Life Detector Ground Radar, Acoustic Sensors, Concrete Diamond Cutters, High-Tensile Rescue Winches, Canine Units",
+                status="ACTIVE"
+            ),
+            EmergencyStation(
+                station_code="STATION-SUPPLY-01",
+                name="Central Disaster Relief Logistics & Supplies Hub",
+                station_type="Relief Supplies & Humanitarian Aid",
+                address="Raj Nagar Extension Warehousing Logistics Hub, Meerut Bypass Road",
+                contact_number="+91 120-2981105",
+                latitude=28.6830,
+                longitude=77.4620,
+                stockpile_supplies="5000x Drinking Water Pouches, 2000x Ready-to-Eat Food Rations, 500x Thermal Blankets, 100x Family Tent Kits",
+                status="ACTIVE"
+            ),
+            EmergencyStation(
+                station_code="STATION-RAPID-01",
+                name="Rapid Disaster Quick-Response Station",
+                station_type="First-Response Recon & Quick Medic Unit",
+                address="RDC Raj Nagar Flyover Junction, Ghaziabad",
+                contact_number="+91 120-2804106",
+                latitude=28.6650,
+                longitude=77.5250,
+                stockpile_supplies="20x First-Response Medic Bags, High-Intensity Floodlights, Satellite Radios, Portable Stretchers",
+                status="ACTIVE"
+            )
+        ]
+        db.add_all(stations)
+        db.flush()
+
+        # 3. Response Units
+        units = [
+            Unit(
+                unit_code="AMBULANCE-01",
+                station_code="STATION-MED-01",
+                station_name="District Emergency Trauma & Medical Care Depot",
+                type="Advanced Life Support (ALS) Ambulance",
+                capabilities="medical,trauma,cardiac,respiratory,critical,first-aid,injuries,hospital",
+                supplies_payload="Portable ICU Ventilator, 4x Medical Oxygen Cylinders, AED Defibrillator, Trauma Bandages, 2x Stretchers",
+                capacity=3,
+                speed_kmh=50.0,
+                latitude=28.6710,
+                longitude=77.5080,
+                status="AVAILABLE"
+            ),
+            Unit(
+                unit_code="AMBULANCE-02",
+                station_code="STATION-RAPID-01",
+                station_name="Rapid Disaster Quick-Response Station",
+                type="Rapid Paramedic First-Response Ambulance",
+                capabilities="medical,first-aid,triaging,injuries,bleeding,unconscious",
+                supplies_payload="2x Oxygen Cylinders, 4x Emergency Trauma Bags, Cervical Braces, IV Fluid Packs, Pulse Oximeters",
+                capacity=2,
+                speed_kmh=55.0,
+                latitude=28.6650,
+                longitude=77.5250,
+                status="AVAILABLE"
+            ),
+            Unit(
+                unit_code="FIRE-ENGINE-01",
+                station_code="STATION-FIRE-01",
+                station_name="Ghaziabad Central Fire & Disaster Rescue Station",
+                type="Heavy Rescue Fire Tender & Foam Extinguisher",
+                capabilities="fire,burns,smoke,flames,explosion,chemical,blaze,trapped",
+                supplies_payload="12x High-Pressure Foam Cannons, Thermal Imaging Camera, 2x Hydraulic Cutters, 15m Telescopic Ladder, SCBA",
+                capacity=6,
+                speed_kmh=40.0,
+                latitude=28.6792,
+                longitude=77.4975,
+                status="AVAILABLE"
+            ),
+            Unit(
+                unit_code="RESCUE-BOAT-01",
+                station_code="STATION-BOAT-01",
+                station_name="Hindon River Flood Rescue & Evacuation Base",
+                type="Motorized Flood Rescue Boat",
+                capabilities="flood,water,drowning,submerged,overflow,river,waterlogging,boat,evacuation",
+                supplies_payload="8x Inflatable Lifejackets, 2x Ring Buoys, Diver Retrieval Winch, 1x Inflatable Raft, High-Power Searchlight",
+                capacity=8,
+                speed_kmh=25.0,
+                latitude=28.6730,
+                longitude=77.5180,
+                status="AVAILABLE"
+            ),
+            Unit(
+                unit_code="NDRF-USAR-01",
+                station_code="STATION-NDRF-01",
+                station_name="8th Battalion NDRF Regional Disaster Rescue Depot",
+                type="NDRF Heavy Urban Search & Rescue (USAR)",
+                capabilities="earthquake,collapse,debris,rubble,trapped,building,structure,masonry",
+                supplies_payload="Ground Penetrating Radar, Acoustic Life Detectors, Hydraulic Concrete Cutters, Heavy Rescue Air Bags",
+                capacity=10,
+                speed_kmh=35.0,
+                latitude=28.6870,
+                longitude=77.4850,
+                status="AVAILABLE"
+            ),
+            Unit(
+                unit_code="RELIEF-TRUCK-01",
+                station_code="STATION-SUPPLY-01",
+                station_name="Central Disaster Relief Logistics & Supplies Hub",
+                type="Emergency Relief & Supplies Logistics Truck",
+                capabilities="food,water,ration,hunger,blanket,shelter,relief,supplies",
+                supplies_payload="1500x Drinking Water Pouches, 500x Ready-to-Eat Food Meals, 100x Blankets, 20x First Aid Packs",
+                capacity=5,
+                speed_kmh=45.0,
+                latitude=28.6830,
+                longitude=77.4620,
+                status="AVAILABLE"
+            )
+        ]
+        db.add_all(units)
+        db.flush()
+
+        # 4. Shelters & Hospitals
+        shelters = [
+            Shelter(
+                shelter_code="SHELTER-01",
+                name="District Emergency Flood Relief Camp (Hindon Barrage)",
+                latitude=28.6720,
+                longitude=77.5160,
+                total_capacity=350,
+                occupied_beds=120,
+                status="ACTIVE"
+            ),
+            Shelter(
+                shelter_code="SHELTER-02",
+                name="Civil Defense Disaster Shelter (Raj Nagar Extension)",
+                latitude=28.6840,
+                longitude=77.4650,
+                total_capacity=500,
+                occupied_beds=85,
+                status="ACTIVE"
+            )
+        ]
+        db.add_all(shelters)
+
         hospitals = [
             Hospital(
                 name="District MMG Hospital Trauma Center",
@@ -58,259 +240,111 @@ def seed_database():
                 trauma_level=1,
                 has_burn_unit=True,
                 status="operational"
-            ),
-            Hospital(
-                name="Max Super Speciality Hospital",
-                latitude=28.6465,
-                longitude=77.3398,
-                address="W-3, Sector 1, Vaishali, Ghaziabad",
-                phone="+91 120 4173000",
-                total_beds=210,
-                available_beds=22,
-                icu_total=25,
-                icu_available=4,
-                trauma_level=2,
-                has_burn_unit=False,
-                status="operational"
-            ),
-            Hospital(
-                name="Santosh Medical College & Hospital",
-                latitude=28.6601,
-                longitude=77.4421,
-                address="1, Santosh Nagar, Pratap Vihar, Ghaziabad",
-                phone="+91 120 2740700",
-                total_beds=180,
-                available_beds=35,
-                icu_total=18,
-                icu_available=7,
-                trauma_level=2,
-                has_burn_unit=False,
-                status="operational"
             )
         ]
         db.add_all(hospitals)
         db.flush()
 
-        # 3. Rescue Teams
-        teams = [
-            RescueTeam(
-                name="NDRF 8th Battalion Quick USAR Unit",
-                team_type="usar_collapse",
-                latitude=28.6750,
-                longitude=77.4380,
-                personnel_count=12,
-                equipment="Concrete cutters, life-detectors, hydraulic jacks, canine unit",
-                contact_phone="+91 98111 00001",
-                status="available",
-                user_id=users[1].id
+        # 5. Incidents matching both report priority levels (1-5) and enterprise codes
+        incidents = [
+            Incident(
+                incident_code="INC-2026-0001",
+                title="Catastrophic Building Collapse at Sector 62 Commercial Complex",
+                disaster_type="building_collapse",
+                category="Earthquake",
+                priority_level=5,
+                status="QUEUED",
+                latitude=28.6280,
+                longitude=77.3680,
+                address="Plot B-9, Sector 62, Noida-Ghaziabad Border",
+                reporter_name="Sunil Sharma",
+                reporter_phone="+91 98111 22334",
+                description="Four-story commercial building collapsed suddenly, screams coming from under concrete slab!",
+                demands="Life detectors, concrete cutters, 4 ambulances, stretchers",
+                needs="Search & Rescue, Urgent Medical Attention",
+                total_victims=18,
+                trapped_count=7,
+                medical_urgency=0.95,
+                severity_score=0.92,
+                composite_severity=4.8,
+                confidence_score=0.96,
+                hazard_radius_meters=300.0,
+                image_url="/static/uploads/1786973508_1403.jpg",
+                created_at=datetime.utcnow()
             ),
-            RescueTeam(
-                name="UP Fire & Rescue Unit Station 1",
-                team_type="fire_fighting",
-                latitude=28.6580,
-                longitude=77.4250,
-                personnel_count=8,
-                equipment="Water tenders, foam tenders, thermal cameras, breathing apparatus",
-                contact_phone="+91 98111 00002",
-                status="available"
+            Incident(
+                incident_code="INC-2026-0002",
+                title="Severe Flash Flooding & Submerged Homes along Hindon Riverbank",
+                disaster_type="flood",
+                category="Flood",
+                priority_level=4,
+                status="DISPATCHED",
+                assigned_unit_code="RESCUE-BOAT-01",
+                latitude=28.6795,
+                longitude=77.4410,
+                address="Hindon Pusta Road, Kanawani, Ghaziabad",
+                reporter_name="Rajesh Verma",
+                reporter_phone="+91 98222 33445",
+                description="Hindon river water overflowed into houses, water level is chest deep, families on roof waiting for boats!",
+                demands="2 motorized rescue boats, clean drinking water, food packets",
+                needs="Boat Evacuation, Food & Water",
+                total_victims=12,
+                trapped_count=4,
+                medical_urgency=0.75,
+                severity_score=0.82,
+                composite_severity=4.2,
+                confidence_score=0.94,
+                hazard_radius_meters=400.0,
+                image_url="/static/uploads/1786994154205-752116866.jpg",
+                created_at=datetime.utcnow()
             ),
-            RescueTeam(
-                name="SDRF Inflatable Boat Flood Rescue Team",
-                team_type="flood_rescue",
-                latitude=28.6820,
-                longitude=77.4610,
-                personnel_count=10,
-                equipment="4 OBM rescue boats, life jackets, throw bags, satellite radios",
-                contact_phone="+91 98111 00003",
-                status="available"
-            ),
-            RescueTeam(
-                name="Red Cross Mobile Medical Emergency Unit",
-                team_type="medical_ems",
-                latitude=28.6510,
-                longitude=77.3650,
-                personnel_count=6,
-                equipment="Advanced life support ambulances, trauma kits, ventilators",
-                contact_phone="+91 98111 00004",
-                status="available"
+            Incident(
+                incident_code="INC-2026-0003",
+                title="Industrial Chemical Storage Fire at Sahibabad Industrial Area",
+                disaster_type="fire",
+                category="Fire",
+                priority_level=4,
+                status="QUEUED",
+                latitude=28.6720,
+                longitude=77.3520,
+                address="Site IV Industrial Area, Sahibabad, Ghaziabad",
+                reporter_name="Anil Kumar",
+                reporter_phone="+91 98333 44556",
+                description="Massive blaze in chemical warehouse storage, dense toxic black smoke billowing and spreading to colony!",
+                demands="Chemical foam tenders, breathing apparatus, burn dressing kits",
+                needs="Fire Rescue, Urgent Medical Attention",
+                total_victims=6,
+                trapped_count=2,
+                medical_urgency=0.80,
+                severity_score=0.88,
+                composite_severity=4.0,
+                confidence_score=0.92,
+                hazard_radius_meters=350.0,
+                image_url="/static/uploads/1788021536254-351341577.jpg",
+                created_at=datetime.utcnow()
             )
         ]
-        db.add_all(teams)
+        db.add_all(incidents)
         db.flush()
 
-        # 4. Verified Incidents across Floods, Fires, Earthquakes
-        inc1 = Incident(
-            title="Catastrophic Building Collapse at Sector 62 Commercial Complex",
-            disaster_type="building_collapse",
-            priority_level=5,
-            status="verified",
-            latitude=28.6280,
-            longitude=77.3680,
-            address="Plot B-9, Sector 62, Noida-Ghaziabad Border",
-            total_victims=18,
-            trapped_count=7,
-            medical_urgency=0.95,
-            severity_score=0.92,
-            confidence_score=0.96,
-            hazard_radius_meters=300.0,
-            ai_analysis_json=json.dumps({
-                "priority_analysis": {
-                    "priority_level": 5,
-                    "label": "Level 5 - Critical / Catastrophic",
-                    "action_code": "RED_IMMEDIATE_AIR_GROUND_DISPATCH"
-                },
-                "verification": {"fused_confidence": 0.96, "active_modalities_count": 3}
-            })
+        # Seed Dispatch Mission for inc2 (already dispatched to RESCUE-BOAT-01)
+        mission = DispatchMission(
+            incident_id=incidents[1].id,
+            unit_code="RESCUE-BOAT-01",
+            status="dispatched",
+            distance_km=3.8,
+            estimated_time_min=11.5,
+            supplies_dispatched="8x Inflatable Lifejackets, 2x Ring Buoys, Inflatable Raft, First Aid Pack",
+            xai_rationale="Proximity-first dispatch: Selected RESCUE-BOAT-01 from Hindon River Flood Rescue Base (3.8 km away). Best capability score for flood evacuation.",
+            dispatched_at=datetime.utcnow()
         )
-
-        inc2 = Incident(
-            title="Severe Flash Flooding & Submerged Homes along Hindon Riverbank",
-            disaster_type="flood",
-            priority_level=4,
-            status="verified",
-            latitude=28.6795,
-            longitude=77.4410,
-            address="Hindon Pusta Road, Kanawani, Ghaziabad",
-            total_victims=12,
-            trapped_count=4,
-            medical_urgency=0.75,
-            severity_score=0.82,
-            confidence_score=0.94,
-            hazard_radius_meters=400.0,
-            ai_analysis_json=json.dumps({
-                "priority_analysis": {
-                    "priority_level": 4,
-                    "label": "Level 4 - High / Severe",
-                    "action_code": "ORANGE_TACTICAL_TEAM_DEPLOYMENT"
-                },
-                "verification": {"fused_confidence": 0.94, "active_modalities_count": 3}
-            })
-        )
-
-        inc3 = Incident(
-            title="Industrial Chemical Storage Fire at Sahibabad Industrial Area",
-            disaster_type="fire",
-            priority_level=4,
-            status="verified",
-            latitude=28.6720,
-            longitude=77.3520,
-            address="Site IV Industrial Area, Sahibabad, Ghaziabad",
-            total_victims=6,
-            trapped_count=2,
-            medical_urgency=0.80,
-            severity_score=0.88,
-            confidence_score=0.92,
-            hazard_radius_meters=350.0,
-            ai_analysis_json=json.dumps({
-                "priority_analysis": {
-                    "priority_level": 4,
-                    "label": "Level 4 - High / Severe",
-                    "action_code": "ORANGE_TACTICAL_TEAM_DEPLOYMENT"
-                },
-                "verification": {"fused_confidence": 0.92, "active_modalities_count": 2}
-            })
-        )
-
-        inc4 = Incident(
-            title="Seismic Fissure and Partial Masonry Failure at Raj Nagar Market",
-            disaster_type="earthquake",
-            priority_level=3,
-            status="verified",
-            latitude=28.6850,
-            longitude=77.4470,
-            address="Sector 10 Market, Raj Nagar, Ghaziabad",
-            total_victims=3,
-            trapped_count=0,
-            medical_urgency=0.45,
-            severity_score=0.58,
-            confidence_score=0.89,
-            hazard_radius_meters=150.0,
-            ai_analysis_json=json.dumps({
-                "priority_analysis": {
-                    "priority_level": 3,
-                    "label": "Level 3 - Significant",
-                    "action_code": "YELLOW_LOCAL_STATION_DISPATCH"
-                },
-                "verification": {"fused_confidence": 0.89, "active_modalities_count": 2}
-            })
-        )
-
-        db.add_all([inc1, inc2, inc3, inc4])
-        db.flush()
-
-        # 5. Citizen Reports (linked to incidents, showing duplicate detection)
-        rep1 = Report(
-            ticket_id="LL-8910A",
-            incident_id=inc1.id,
-            description="Four-story commercial building collapsed suddenly, screams coming from under concrete slab!",
-            disaster_type="building_collapse",
-            latitude=28.6280,
-            longitude=77.3680,
-            address="Plot B-9, Sector 62",
-            victims_count=10,
-            trapped_count=7,
-            has_injuries=True,
-            accessibility_status="partially_blocked",
-            channel="web",
-            is_verified=True,
-            verification_confidence=0.96,
-            is_duplicate=False,
-            duplicate_similarity_score=0.0,
-            status="verified",
-            created_at=datetime.utcnow()
-        )
-
-        # Duplicate report of inc1 to demonstrate Equation 3.1 duplicate resolution
-        rep2 = Report(
-            ticket_id="LL-8911B",
-            incident_id=inc1.id,
-            description="Commercial building collapse at sector 62, people trapped under debris, urgent rescue needed!",
-            disaster_type="building_collapse",
-            latitude=28.6282,
-            longitude=77.3683,
-            address="Sector 62 near B-9 block",
-            victims_count=8,
-            trapped_count=5,
-            has_injuries=True,
-            accessibility_status="partially_blocked",
-            channel="web",
-            is_verified=True,
-            verification_confidence=0.95,
-            is_duplicate=True,
-            duplicate_similarity_score=0.894,
-            status="duplicate_merged",
-            created_at=datetime.utcnow()
-        )
-
-        rep3 = Report(
-            ticket_id="LL-8920C",
-            incident_id=inc2.id,
-            description="Hindon river water overflowed into houses, water level is chest deep, families on roof waiting for boats!",
-            disaster_type="flood",
-            latitude=28.6795,
-            longitude=77.4410,
-            address="Hindon Pusta Road, Kanawani",
-            victims_count=12,
-            trapped_count=4,
-            has_injuries=False,
-            accessibility_status="cut_off",
-            channel="offline_sync",
-            is_verified=True,
-            verification_confidence=0.94,
-            is_duplicate=False,
-            duplicate_similarity_score=0.0,
-            status="verified",
-            created_at=datetime.utcnow()
-        )
-
-        db.add_all([rep1, rep2, rep3])
-        db.flush()
+        db.add(mission)
 
         # 6. Volunteer Tasks
         tasks = [
             VolunteerTask(
                 title="Hindon Pusta Relief Camp Clean Water & Ration Distribution",
-                description="Distribute packed meals, drinking water jerrycans, and ORS packets to 80 displaced families.",
+                description="Distribute packed meals, drinking water jerrycans, and ORS packets to displaced families.",
                 disaster_type="flood",
                 latitude=28.6810,
                 longitude=77.4430,
@@ -320,29 +354,19 @@ def seed_database():
             ),
             VolunteerTask(
                 title="Sector 62 Medical Triage & First Aid Tent Setup",
-                description="Assist EMS doctors with registration, blankets, hydration, and stretcher logistics for injured survivors.",
+                description="Assist EMS doctors with registration, blankets, hydration, and stretcher logistics.",
                 disaster_type="building_collapse",
                 latitude=28.6295,
                 longitude=77.3690,
                 required_volunteers=6,
                 assigned_volunteers=6,
                 status="in_progress"
-            ),
-            VolunteerTask(
-                title="Sahibabad Smoke Zone Community Evacuation Support",
-                description="Distribute N95 smoke-filtering respirators and guide local residents away from chemical plume to safe school shelter.",
-                disaster_type="fire",
-                latitude=28.6705,
-                longitude=77.3500,
-                required_volunteers=10,
-                assigned_volunteers=4,
-                status="open"
             )
         ]
         db.add_all(tasks)
 
         db.commit()
-        print("Database seeded successfully with all roles, hospitals, teams, incidents, and tasks!")
+        print("Database seeded successfully with all stations, units, shelters, incidents, and tasks!")
 
     except Exception as e:
         db.rollback()
