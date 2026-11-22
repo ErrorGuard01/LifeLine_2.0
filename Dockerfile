@@ -3,7 +3,9 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8000
+    PYTHONPATH=/app \
+    PORT=8000 \
+    HOST=0.0.0.0
 
 WORKDIR /app
 
@@ -25,5 +27,5 @@ RUN python -c "from backend.app.database import engine, Base; from backend.app.s
 
 EXPOSE 8000
 
-# Start production ASGI server listening on Render's assigned $PORT
-CMD ["sh", "-c", "uvicorn backend.app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# Start production ASGI server
+CMD ["python", "run_server.py"]
