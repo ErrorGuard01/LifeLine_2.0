@@ -1,5 +1,21 @@
 
-// Official Authority Command Center Authentication Guard
+// Official Authority Command Center Authentication Guard + Helpers
+function getAdminAuthHeaders() {
+  try {
+    const data = JSON.parse(sessionStorage.getItem('lifeline_admin_auth') || '{}');
+    const tok = data.token || data.access_token || '';
+    return tok ? { 'Authorization': `Bearer ${tok}` } : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
 function checkAdminAuth() {
   const authStr = sessionStorage.getItem('lifeline_admin_auth');
   const modal = document.getElementById('adminAuthModal');
@@ -13,11 +29,14 @@ function checkAdminAuth() {
   }
   try {
     const data = JSON.parse(authStr);
+    if (!(data.token || data.access_token)) {
+      throw new Error('missing token');
+    }
     if (modal) modal.classList.add('hidden');
     if (badge) {
       badge.classList.remove('hidden');
       badge.classList.add('flex');
-      if (badgeName) badgeName.innerText = (data.officer && data.officer.badge_id) || 'OFFICER ACTIVE';
+      if (badgeName) badgeName.innerText = data.badge || (data.officer && data.officer.badge_id) || 'OFFICER ACTIVE';
     }
     return true;
   } catch (e) {
@@ -123,15 +142,18 @@ async function fetchStats() {
     document.getElementById('statTotal').innerText = data.total_incidents || 0;
     document.getElementById('statCritical').innerText = data.critical_incidents || 0;
     document.getElementById('statUnits').innerText = data.available_units || 0;
-    document.getElementById('statShelters').innerText = data.active_shelters || 2;
+    document.getElementById('statShelters').innerText = data.active_shelters || 0;
+    const avgEl = document.getElementById('statAvgTime');
+    if (avgEl) avgEl.innerText = data.avg_response_time ? `${Number(data.avg_response_time).toFixed(1)} mins` : '—';
   } catch (err) {
     console.error("Stats fetch error:", err);
   }
 }
 
+let hasAdminFit = false;
 async function fetchIncidents() {
   try {
-    const res = await fetch('/api/incidents');
+    const res = await fetch('/api/incidents', { headers: getAdminAuthHeaders() });
     const data = await res.json();
     activeIncidents = data.incidents || [];
 
@@ -140,6 +162,7 @@ async function fetchIncidents() {
     incidentMarkers.forEach(m => adminMap.removeLayer(m));
     incidentMarkers = [];
 
+    const pts = [];
     activeIncidents.forEach(inc => {
       const pinColor = inc.severity >= 4 ? '#ef4444' : inc.severity >= 3 ? '#f59e0b' : '#3b82f6';
       const customIcon = L.divIcon({
@@ -148,21 +171,27 @@ async function fetchIncidents() {
         iconSize: [20, 20]
       });
 
+      pts.push([inc.latitude, inc.longitude]);
       const m = L.marker([inc.latitude, inc.longitude], { icon: customIcon }).addTo(adminMap);
       let popupContent = `
         <div class="p-1 font-sans text-xs text-slate-800">
-          <div class="font-bold text-slate-900 text-sm mb-1">${inc.category} Emergency</div>
-          <div class="text-slate-600 mb-1">${inc.description}</div>
-          ${inc.demands ? `<div class="bg-amber-50 text-amber-900 p-1.5 rounded font-mono mb-1"><strong>Demands:</strong> ${inc.demands}</div>` : ''}
+          <div class="font-bold text-slate-900 text-sm mb-1">${escapeHtml(inc.category)} Emergency</div>
+          <div class="text-slate-600 mb-1">${escapeHtml(inc.description)}</div>
+          ${inc.demands ? `<div class="bg-amber-50 text-amber-900 p-1.5 rounded font-mono mb-1"><strong>Demands:</strong> ${escapeHtml(inc.demands)}</div>` : ''}
           <div class="pt-1.5 flex gap-1 justify-between items-center">
-            <a href="/incident?id=${inc.incident_code}" class="text-[11px] bg-red-600 text-white font-bold px-2 py-1 rounded">Assign ➔</a>
-            <a href="/track?id=${inc.incident_code}" class="text-[11px] bg-amber-600 text-white font-bold px-2 py-1 rounded">Track 📍</a>
+            <a href="/incident?id=${encodeURIComponent(inc.incident_code)}" class="text-[11px] bg-red-600 text-white font-bold px-2 py-1 rounded">Assign ➔</a>
+            <a href="/track?id=${encodeURIComponent(inc.incident_code)}" class="text-[11px] bg-amber-600 text-white font-bold px-2 py-1 rounded">Track 📍</a>
           </div>
         </div>
       `;
       m.bindPopup(popupContent, { className: 'custom-popup' });
       incidentMarkers.push(m);
     });
+
+    if (!hasAdminFit && pts.length > 0 && adminMap) {
+      adminMap.fitBounds(pts, { padding: [40, 40], maxZoom: 12 });
+      hasAdminFit = true;
+    }
 
     renderIncidentsTable();
   } catch (err) {
@@ -189,23 +218,28 @@ function renderIncidentsTable() {
   }
 
   tbody.innerHTML = filtered.map(inc => {
-    const badgeColor = inc.severity >= 4 ? 'bg-red-500/20 text-red-400 border-red-500/30' : inc.severity >= 3 ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'bg-blue-500/20 text-blue-400 border-blue-500/30';
+    const badgeColor = inc.severity >= 4 ? 'bg-red-50 text-red-700 border-red-200' : inc.severity >= 3 ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-blue-50 text-blue-700 border-blue-200';
+    const stColor = inc.status === 'RESOLVED'
+      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+      : inc.status === 'DISPATCHED' || inc.status === 'EN_ROUTE' || inc.status === 'ON_SCENE'
+        ? 'bg-sky-100 text-sky-800 border-sky-300'
+        : 'bg-slate-100 text-slate-600 border-slate-200';
 
     return `
-      <tr onclick="window.location.href='/incident?id=${inc.incident_code}'" class="hover:bg-slate-50 transition cursor-pointer border-b border-slate-200">
-        <td class="p-3 font-mono text-yellow-300 font-bold">${inc.incident_code}</td>
+      <tr onclick="window.location.href='/incident?id=${encodeURIComponent(inc.incident_code)}'" class="hover:bg-slate-50 transition cursor-pointer border-b border-slate-200">
+        <td class="p-3 font-mono text-amber-700 font-bold">${escapeHtml(inc.incident_code)}</td>
         <td class="p-3"><span class="px-2.5 py-1 rounded border text-xs font-bold ${badgeColor}">Level ${inc.severity.toFixed(1)} / 5.0</span></td>
-        <td class="p-3 font-semibold text-white">${inc.category}</td>
-        <td class="p-3 max-w-xs truncate text-slate-700" title="${inc.description}">${inc.description}</td>
-        <td class="p-3 max-w-xs text-amber-800 font-mono text-xs truncate font-medium" title="${inc.demands || ''}">${inc.demands || '<span class="text-slate-400">Standard Relief</span>'}</td>
-        <td class="p-3"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${inc.status === 'DISPATCHED' ? 'bg-emerald-100 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}">${inc.status}</span></td>
-        <td class="p-3 font-mono text-blue-700 font-bold">${inc.assigned_unit || '<span class="text-slate-600">Unassigned</span>'}</td>
+        <td class="p-3 font-semibold text-slate-900">${escapeHtml(inc.category)}</td>
+        <td class="p-3 max-w-xs truncate text-slate-700" title="${escapeHtml(inc.description)}">${escapeHtml(inc.description)}</td>
+        <td class="p-3 max-w-xs text-amber-800 font-mono text-xs truncate font-medium" title="${escapeHtml(inc.demands || '')}">${inc.demands ? escapeHtml(inc.demands) : '<span class="text-slate-400">Standard Relief</span>'}</td>
+        <td class="p-3"><span class="px-2 py-0.5 rounded border text-[10px] font-bold ${stColor}">${escapeHtml(inc.status)}</span></td>
+        <td class="p-3 font-mono text-blue-700 font-bold">${inc.assigned_unit ? escapeHtml(inc.assigned_unit) : '<span class="text-slate-400">Unassigned</span>'}</td>
         <td class="p-3 text-right">
           <div class="inline-flex gap-1.5">
-            <a href="/incident?id=${inc.incident_code}" onclick="event.stopPropagation();" class="text-xs bg-red-600 hover:bg-red-500 text-white font-bold px-2.5 py-1.5 rounded-xl transition inline-flex items-center gap-1 shadow-sm">
+            <a href="/incident?id=${encodeURIComponent(inc.incident_code)}" onclick="event.stopPropagation();" class="text-xs bg-red-600 hover:bg-red-500 text-white font-bold px-2.5 py-1.5 rounded-xl transition inline-flex items-center gap-1 shadow-sm">
               Manage <i class="fa-solid fa-chevron-right text-[10px]"></i>
             </a>
-            <a href="/track?id=${inc.incident_code}" onclick="event.stopPropagation();" class="text-xs bg-amber-600 hover:bg-amber-500 text-white font-bold px-2.5 py-1.5 rounded-xl transition inline-flex items-center gap-1 shadow-sm">
+            <a href="/track?id=${encodeURIComponent(inc.incident_code)}" onclick="event.stopPropagation();" class="text-xs bg-amber-600 hover:bg-amber-500 text-white font-bold px-2.5 py-1.5 rounded-xl transition inline-flex items-center gap-1 shadow-sm">
               Track 📍
             </a>
           </div>
@@ -311,9 +345,15 @@ async function runOptimizer() {
   try {
     const res = await fetch('/api/ml/optimize-dispatch', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({})
     });
+    if (res.status === 401 || res.status === 403) {
+      alert("Session expired. Please sign in again.");
+      sessionStorage.removeItem('lifeline_admin_auth');
+      window.location.reload();
+      return;
+    }
 
     const data = await res.json();
     if (res.ok && data.dispatch_plan) {
@@ -359,5 +399,11 @@ function connectWebSocket() {
       fetchUnits();
       fetchStats();
     };
-  } catch (e) {}
+    ws.onclose = () => {
+      setTimeout(connectWebSocket, 3000);
+    };
+    ws.onerror = () => ws.close();
+  } catch (e) {
+    setTimeout(connectWebSocket, 5000);
+  }
 }

@@ -84,6 +84,21 @@ class TestLifeLineAPI(unittest.TestCase):
 
     def test_nearest_dispatch_outside_ncr_assam(self):
         """Regression test for screenshot bug: Assam/Meghalaya report must NOT dispatch Ghaziabad."""
+        from backend.app.database import SessionLocal
+        from backend.app.models.models import Incident, DispatchMission, Report, Unit
+
+        # Clean any leftover row from prior test runs so test is 100% idempotent
+        with SessionLocal() as db:
+            for old in db.query(Incident).filter(Incident.reporter_name == "Citizen Assam").all():
+                if old.assigned_unit_code:
+                    u = db.query(Unit).filter(Unit.unit_code == old.assigned_unit_code).first()
+                    if u:
+                        u.status = "AVAILABLE"
+                db.query(DispatchMission).filter(DispatchMission.incident_id == old.id).delete()
+                db.query(Report).filter(Report.incident_id == old.id).delete()
+                db.delete(old)
+            db.commit()
+
         res = self.client.post("/api/incidents/report", data={
             "reporter_name": "Citizen Assam",
             "reporter_phone": "+91 98640 12345",
@@ -112,11 +127,24 @@ class TestLifeLineAPI(unittest.TestCase):
             dists = [x["distance_km"] for x in items]
             self.assertEqual(dists, sorted(dists), f"{key} not sorted by distance: {dists}")
 
-        # Simulate stale Ghaziabad assignment and verify reallocate-nearest snaps back to Assam!
-        self.client.post("/api/incidents/assign-manual", json={
+        # Obtain real JWT for authority-protected manual override
+        login = self.client.post("/api/auth/login", json={"username": "admin", "password": "lifeline@2026"})
+        self.assertEqual(login.status_code, 200)
+        headers = {"Authorization": f"Bearer {login.json()['token']}"}
+
+        # Unauthenticated manual assign MUST be rejected with 401
+        unauth = self.client.post("/api/incidents/assign-manual", json={
             "incident_code": inc_code,
             "unit_code": "FIRE-ENGINE-01",
         })
+        self.assertEqual(unauth.status_code, 401)
+
+        # Simulate stale Ghaziabad assignment and verify reallocate-nearest snaps back to Assam!
+        ok_man = self.client.post("/api/incidents/assign-manual", json={
+            "incident_code": inc_code,
+            "unit_code": "FIRE-ENGINE-01",
+        }, headers=headers)
+        self.assertEqual(ok_man.status_code, 200)
         stale = self.client.get(f"/api/incidents/{inc_code}").json()
         self.assertTrue(stale.get("is_distant_dispatch"), f"Expected distant flag on stale Ghaziabad dispatch: {stale}")
 
@@ -126,6 +154,12 @@ class TestLifeLineAPI(unittest.TestCase):
         self.assertFalse(rdata.get("is_distant_dispatch"))
         self.assertLess(rdata["dispatch"]["distance_km"], 20.0)
         self.assertNotIn("Ghaziabad", rdata["station"]["name"])
+
+        # Resolve incident via lifecycle endpoint and confirm unit is automatically released
+        res_upd = self.client.patch(f"/api/incidents/{inc_code}/status", json={"status": "RESOLVED"}, headers=headers)
+        self.assertEqual(res_upd.status_code, 200)
+        self.assertEqual(res_upd.json().get("new_status"), "RESOLVED")
+        self.assertIsNotNone(res_upd.json().get("released_unit"))
 
     def test_safe_routing_dynamic_region(self):
         """Ensure safe_routing_engine builds a local grid outside NCR instead of snapping to Ghaziabad."""

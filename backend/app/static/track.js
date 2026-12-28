@@ -326,8 +326,8 @@ async function fetchAllIncidents() {
     select.innerHTML = allIncidents.map(inc => {
       const unitTag = inc.assigned_unit ? `[${inc.assigned_unit}]` : '[Queued]';
       const sev = typeof inc.severity === 'number' ? inc.severity.toFixed(1) : '3.5';
-      return `<option value="${inc.incident_code}" ${inc.incident_code === currentIncidentCode ? 'selected' : ''}>
-        ${inc.incident_code} • ${inc.category} (${sev}) ${unitTag}
+      return `<option value="${escapeHtml(inc.incident_code)}" ${inc.incident_code === currentIncidentCode ? 'selected' : ''}>
+        ${escapeHtml(inc.incident_code)} • ${escapeHtml(inc.category)} (${sev}) ${escapeHtml(unitTag)}
       </option>`;
     }).join('');
 
@@ -642,8 +642,8 @@ async function fetchIncidentTracker() {
           else if (/blanket|tent|shelter/.test(lower)) icon = 'fa-solid fa-campground text-teal-400';
           else if (/stretcher/.test(lower)) icon = 'fa-solid fa-bed text-indigo-400';
 
-          return `<span class="bg-slate-950 text-slate-200 border border-slate-200 px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-2 shadow-sm">
-            <i class="${icon}"></i> ${item}
+          return `<span class="bg-slate-900 text-slate-100 border border-slate-300 px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-2 shadow-sm">
+            <i class="${icon}"></i> ${escapeHtml(item)}
           </span>`;
         }).join('');
       } else {
@@ -698,24 +698,36 @@ async function fetchIncidentTracker() {
           dashArray: '6, 8'
         }).addTo(trackMap);
 
+        // Enhance polyline with real OSRM road-network geometry (cached, graceful fallback)
+        if (!isNaN(vLat) && !isNaN(vLng) && distKm > 0.15 && distKm < 500) {
+          drawOsrmRouteIfAvailable(uLat, uLng, vLat, vLng);
+        }
+
         if (!hasFitBounds && pathPoints.length > 1) {
           trackMap.fitBounds(pathPoints, { padding: [40, 40] });
           hasFitBounds = true;
         }
       }
 
-      // Update Stepper Progress
+      // Update Stepper Progress from real backend incident status
+      const st = String(inc.status || '').toUpperCase();
       const step3 = document.getElementById('step3');
+      const step4 = document.getElementById('step4');
       if (step3) {
-        step3.className = "p-3 rounded-xl bg-emerald-950/60 border border-emerald-800/80 text-emerald-300 font-semibold flex flex-col items-center gap-1.5";
-        step3.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-400 text-lg"></i><span>3. Rescue Team Sent</span>`;
+        if (['DISPATCHED', 'EN_ROUTE', 'ON_SCENE', 'RESOLVED'].includes(st)) {
+          step3.className = "p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold flex flex-col items-center gap-1.5";
+          const lbl = st === 'EN_ROUTE' ? '3. Team En Route' : '3. Rescue Team Sent';
+          step3.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-500 text-lg"></i><span>${lbl}</span>`;
+        }
       }
-
-      if (distKm <= 0.1) {
-        const step4 = document.getElementById('step4');
-        if (step4) {
-          step4.className = "p-3 rounded-xl bg-emerald-950/60 border border-emerald-800/80 text-emerald-300 font-semibold flex flex-col items-center gap-1.5";
-          step4.innerHTML = `<i class="fa-solid fa-flag-checkered text-emerald-400 text-lg"></i><span>4. Rescue Team Arrived</span>`;
+      if (step4) {
+        if (['ON_SCENE', 'RESOLVED'].includes(st) || distKm <= 0.1) {
+          step4.className = "p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold flex flex-col items-center gap-1.5";
+          const lbl = st === 'RESOLVED' ? '4. Resolved & Cleared' : '4. Rescue Team Arrived';
+          step4.innerHTML = `<i class="fa-solid fa-flag-checkered text-emerald-500 text-lg"></i><span>${lbl}</span>`;
+        } else {
+          step4.className = "p-3 rounded-xl bg-slate-100 border border-slate-200 text-slate-500 font-medium flex flex-col items-center gap-1.5";
+          step4.innerHTML = `<i class="fa-solid fa-flag-checkered text-slate-400 text-lg"></i><span>4. Rescue Team Arrived</span>`;
         }
       }
 
@@ -772,6 +784,35 @@ function renderEvidenceMedia(imageUrl, videoUrl) {
   });
 }
 
+const _osrmCache = {};
+async function drawOsrmRouteIfAvailable(sLat, sLng, eLat, eLng) {
+  const key = `${sLat.toFixed(3)},${sLng.toFixed(3)}->${eLat.toFixed(3)},${eLng.toFixed(3)}`;
+  let coords = _osrmCache[key];
+  if (!coords) {
+    try {
+      const url = `https://router.project-osrm.org/route/v1/driving/${sLng},${sLat};${eLng},${eLat}?overview=full&geometries=geojson`;
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const data = await res.json();
+      const line = data.routes && data.routes[0] && data.routes[0].geometry && data.routes[0].geometry.coordinates;
+      if (Array.isArray(line) && line.length > 1) {
+        coords = line.map(([lon, lat]) => [lat, lon]);
+        _osrmCache[key] = coords;
+      }
+    } catch (e) {
+      return;
+    }
+  }
+  if (coords && trackMap) {
+    if (trajectoryLine) trackMap.removeLayer(trajectoryLine);
+    trajectoryLine = L.polyline(coords, {
+      color: '#2563eb',
+      weight: 4,
+      opacity: 0.9
+    }).addTo(trackMap);
+  }
+}
+
 function connectWebSocket() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${protocol}//${window.location.host}/ws`;
@@ -781,5 +822,11 @@ function connectWebSocket() {
       fetchIncidentTracker();
       fetchAllIncidents();
     };
-  } catch (e) {}
+    ws.onclose = () => {
+      setTimeout(connectWebSocket, 3000);
+    };
+    ws.onerror = () => ws.close();
+  } catch (e) {
+    setTimeout(connectWebSocket, 5000);
+  }
 }

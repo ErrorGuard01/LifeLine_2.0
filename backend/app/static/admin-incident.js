@@ -1,6 +1,21 @@
-// Authority Authentication Guard: Block unauthorized citizens
+// Authority Authentication Guard + Helper
+function getAdminAuthHeaders() {
+  try {
+    const data = JSON.parse(sessionStorage.getItem('lifeline_admin_auth') || '{}');
+    const tok = data.token || data.access_token || '';
+    return tok ? { 'Authorization': `Bearer ${tok}` } : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
 if (!sessionStorage.getItem('lifeline_admin_auth')) {
-  alert("Restricted Access: You must log in via the Authority Command Center to view or allocate rescue resources.");
   window.location.href = '/admin';
 }
 
@@ -30,6 +45,11 @@ document.addEventListener("DOMContentLoaded", () => {
   
   // AI MILP Assign Event
   document.getElementById('aiAssignBtn').addEventListener('click', handleAiAssign);
+
+  // Lifecycle Status Buttons (EN_ROUTE / ON_SCENE / RESOLVED -> auto-frees unit!)
+  document.querySelectorAll('.status-btn').forEach(btn => {
+    btn.addEventListener('click', () => handleStatusUpdate(btn.dataset.status));
+  });
 });
 
 function initDetailMap() {
@@ -43,7 +63,9 @@ function initDetailMap() {
 
 async function fetchIncidentDetails() {
   try {
-    const res = await fetch(`/api/incidents/${currentIncidentCode}`);
+    const res = await fetch(`/api/incidents/${encodeURIComponent(currentIncidentCode)}`, {
+      headers: getAdminAuthHeaders()
+    });
     if (!res.ok) {
       alert("Incident code not found.");
       window.location.href = "/";
@@ -70,16 +92,20 @@ async function fetchIncidentDetails() {
     if (disp && disp.xai_rationale) {
       const xaiBox = document.getElementById('xaiBox');
       const xaiText = document.getElementById('xaiText');
+      const engEl = document.getElementById('aiEnginesText');
       if (xaiBox && xaiText) {
         xaiBox.classList.remove('hidden');
         xaiText.innerText = disp.xai_rationale;
       }
+      if (engEl && inc.ai_engines) {
+        engEl.innerText = `AI Engines: NLP=${inc.ai_engines.nlp || 'n/a'} | Vision=${inc.ai_engines.vision || 'none'} | Speech=${inc.ai_engines.speech || 'none'}`;
+      }
     }
 
-    // Needs Chips
+    // Needs Chips (escaped)
     const needsContainer = document.getElementById('needsChipsContainer');
     if (inc.needs) {
-      needsContainer.innerHTML = inc.needs.split(',').map(n => `<span class="bg-slate-100 text-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 font-medium shadow-sm">${n.trim()}</span>`).join('');
+      needsContainer.innerHTML = inc.needs.split(',').map(n => `<span class="bg-slate-100 text-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 font-medium shadow-sm">${escapeHtml(n.trim())}</span>`).join('');
     } else {
       needsContainer.innerHTML = `<span class="text-slate-500 italic">General Rescue Assistance</span>`;
     }
@@ -196,7 +222,7 @@ async function handleManualAssign() {
   try {
     const res = await fetch('/api/incidents/assign-manual', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({
         incident_code: currentIncidentCode,
         unit_code: selectedUnitCode
@@ -204,12 +230,17 @@ async function handleManualAssign() {
     });
 
     const data = await res.json();
+    if (res.status === 401 || res.status === 403) {
+      alert("Session expired. Please sign in again.");
+      sessionStorage.removeItem('lifeline_admin_auth');
+      window.location.href = '/admin';
+      return;
+    }
     if (res.ok) {
       alert(`Successfully allocated ${selectedUnitCode} to incident ${currentIncidentCode}!`);
       fetchIncidentDetails();
-      fetchUnits();
     } else {
-      alert("Allocation error: " + (data.error || "Server error"));
+      alert("Allocation error: " + (data.detail || data.error || "Server error"));
     }
   } catch (err) {
     alert("Manual allocation failed.");
@@ -227,9 +258,15 @@ async function handleAiAssign() {
   try {
     const res = await fetch('/api/ml/optimize-dispatch', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({})
     });
+    if (res.status === 401 || res.status === 403) {
+      alert("Session expired. Please sign in again.");
+      sessionStorage.removeItem('lifeline_admin_auth');
+      window.location.href = '/admin';
+      return;
+    }
 
     const data = await res.json();
     if (res.ok && data.dispatch_plan) {
@@ -241,13 +278,39 @@ async function handleAiAssign() {
         alert("AI solver finished. Check assigned unit status.");
       }
       fetchIncidentDetails();
-      fetchUnits();
     }
   } catch (err) {
     alert("AI Solver failed.");
   } finally {
     btn.disabled = false;
-    btn.innerHTML = `<i class="fa-solid fa-wand-magic-sparkles text-yellow-300"></i> Auto-Assign Rescue Units`;
+    btn.innerHTML = `<i class="fa-solid fa-wand-magic-sparkles text-yellow-200"></i> Auto-Assign Rescue Units`;
+  }
+}
+
+async function handleStatusUpdate(newStatus) {
+  if (!newStatus) return;
+  try {
+    const res = await fetch(`/api/incidents/${encodeURIComponent(currentIncidentCode)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+      body: JSON.stringify({ status: newStatus }),
+    });
+    if (res.status === 401 || res.status === 403) {
+      alert("Session expired. Please sign in again.");
+      sessionStorage.removeItem('lifeline_admin_auth');
+      window.location.href = '/admin';
+      return;
+    }
+    const data = await res.json();
+    if (res.ok) {
+      const rel = data.released_unit ? ` (Released unit ${data.released_unit} -> AVAILABLE)` : '';
+      alert(`Status updated to ${data.new_status}${rel}`);
+      fetchIncidentDetails();
+    } else {
+      alert(data.detail || "Could not update status.");
+    }
+  } catch (err) {
+    alert("Failed to update incident status.");
   }
 }
 

@@ -1,11 +1,13 @@
 import os
+import secrets
 from pydantic_settings import BaseSettings
 from typing import Optional
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Life Line: Smart Disaster Response and Resource Allocation System"
-    VERSION: str = "2.0.0"
-    API_V1_STR: str = "/api"
+    VERSION: str = "2.1.0"
+    # Mount legacy V1 routers under /api/v1 so they never collide with unified /api routes
+    API_V1_STR: str = "/api/v1"
     
     # Database
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./lifeline.db")
@@ -14,10 +16,12 @@ class Settings(BaseSettings):
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     USE_IN_MEMORY_REDIS_FALLBACK: bool = True
     
-    # Security / Auth
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "lifeline-secret-key-super-secure-disaster-system-2026")
+    # Security / Auth (set SECRET_KEY env var in production!)
+    SECRET_KEY: str = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     ALGORITHM: str = "HS256"
+    ALLOWED_ORIGINS: str = os.getenv("ALLOWED_ORIGINS", "*")
+    MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024  # 10 MB per uploaded file
     
     # Multimodal Duplicate Detection Weights (Equation 3.1: S = alpha*T + beta*I + gamma*G)
     ALPHA_TEXT: float = 0.35

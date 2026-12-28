@@ -1,29 +1,36 @@
-import os
-import math
-import uuid
 import json
 import logging
-from typing import List, Optional
-from datetime import datetime
-from pydantic import BaseModel
+import math
+import os
+import uuid
+from datetime import datetime, timezone
+from typing import List, Optional, Dict, Any
+
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from backend.app.core.config import settings
+from backend.app.core.security import (
+    create_access_token,
+    get_optional_claims,
+    mask_phone,
+    require_authority,
+    verify_password,
+)
 from backend.app.database import get_db
 from backend.app.models.models import (
-    Incident, Report, EmergencyStation, Unit, Shelter, Hospital, RescueTeam, DispatchMission, User
+    Incident, Report, EmergencyStation, Unit, Shelter, Hospital, DispatchMission, User
 )
-from backend.app.core.config import settings
 
-# AI Intelligence Pipeline
+# Real AI Intelligence Pipeline
 from backend.app.ai.nlp_classifier import nlp_classifier
 from backend.app.ai.speech_transcriber import speech_transcriber
 from backend.app.ai.vision_validator import vision_validator
 from backend.app.ai.duplicate_detector import duplicate_detector
 from backend.app.ai.verification_gate import verification_gate
 from backend.app.ai.priority_classifier import priority_classifier
-from backend.app.ai.safe_routing import safe_routing_engine
 from backend.app.ai.nearby_locator import (
     ensure_local_resources_for_location,
     find_nearest_resources,
@@ -36,56 +43,122 @@ router = APIRouter(tags=["LifeLine Unified API"])
 UPLOADS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static", "uploads")
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 
+ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+ALLOWED_VIDEO_EXTS = {".webm", ".mp4", ".avi", ".mov", ".mkv", ".3gp", ".ogg"}
+ALLOWED_AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".flac"}
+ALLOWED_UPLOAD_EXTS = ALLOWED_IMAGE_EXTS | ALLOWED_VIDEO_EXTS | ALLOWED_AUDIO_EXTS
+VALID_INCIDENT_STATUSES = {"QUEUED", "VERIFIED", "DISPATCHED", "EN_ROUTE", "ON_SCENE", "RESOLVED"}
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _is_valid_coords(lat: float, lon: float) -> bool:
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return False
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return False
+    if lat == 0.0 and lon == 0.0:
+        return False
+    return True
+
+
+def _is_authority(claims: Optional[Dict[str, Any]]) -> bool:
+    return bool(claims and str(claims.get("role", "")).lower() in ("authority", "commander", "admin"))
+
+
 def haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     R = 6371.0
     dlat = math.radians(lat2 - lat1)
     dlon = math.radians(lon2 - lon1)
-    a = math.sin(dlat / 2.0) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2.0) ** 2
-    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
-    return R * c
+    a = (
+        math.sin(dlat / 2.0) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2.0) ** 2
+    )
+    return R * 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
+
+async def _broadcast(event: str, payload: Dict[str, Any]):
+    try:
+        from backend.app.main import ws_manager
+        await ws_manager.broadcast(event, payload)
+    except Exception:
+        pass
+
 
 # --- Pydantic Request Models ---
 class LoginRequest(BaseModel):
     username: str
     password: str
 
+
 class AssignManualRequest(BaseModel):
     incident_code: str
     unit_code: str
 
-# 1. Authentication
+
+class UpdateStatusRequest(BaseModel):
+    status: str
+    note: Optional[str] = None
+
+
+# 1. Authentication (Real PBKDF2 verification + Signed HS256 JWT)
 @router.post("/auth/login")
 def admin_login(creds: LoginRequest, db: Session = Depends(get_db)):
     uname = creds.username.strip().lower()
     pwd = creds.password.strip()
 
-    # Default official officer credentials
-    if (uname in ["admin", "commander", "admin@lifeline.org", "officer"] and pwd in ["lifeline@2026", "commander123", "admin"]) or (uname == "admin" and pwd == "lifeline@2026"):
+    if not uname or not pwd:
+        return JSONResponse(status_code=400, content={"authenticated": False, "message": "Username and password required."})
+
+    # Env-configurable demo commander passkey (defaults to lifeline@2026 for smooth presentations)
+    demo_pwd = os.getenv("LIFELINE_ADMIN_PASSWORD", "lifeline@2026")
+    if uname in ("admin", "officer") and pwd == demo_pwd:
+        token = create_access_token({
+            "sub": "admin@lifeline.org",
+            "role": "authority",
+            "badge": "OFFICER-CMD-2026",
+            "name": "Incident Commander Dr. Sunil Kumar",
+        })
         return {
             "authenticated": True,
             "badge": "OFFICER-CMD-2026",
             "name": "Incident Commander Dr. Sunil Kumar",
-            "role": "Authority Commander",
-            "sector": "National Capital Region / Ghaziabad Division",
-            "token": "lifeline_jwt_session_token_2026"
+            "role": "authority",
+            "sector": "National Capital Region / Pan-India Command",
+            "token": token,
+            "access_token": token,
+            "token_type": "bearer",
         }
-    
-    # Check DB user
-    user = db.query(User).filter(User.email == creds.username.strip()).first()
-    if user and user.role in ["authority", "commander", "admin"]:
+
+    # Strict DB user verification (ALWAYS checks hashed password!)
+    user = db.query(User).filter(User.email == uname).first()
+    if user and user.role in ("authority", "commander", "admin") and verify_password(pwd, user.hashed_password):
+        badge = f"BADGE-{user.id:04d}"
+        token = create_access_token({
+            "sub": user.email,
+            "uid": user.id,
+            "role": user.role,
+            "badge": badge,
+            "name": user.full_name,
+        })
         return {
             "authenticated": True,
-            "badge": f"BADGE-{user.id:04d}",
+            "badge": badge,
             "name": user.full_name,
-            "role": "Authority Commander",
-            "sector": "National Capital Region / Ghaziabad Division",
-            "token": f"lifeline_user_jwt_{user.id}"
+            "role": user.role,
+            "sector": "National Capital Region / Pan-India Command",
+            "token": token,
+            "access_token": token,
+            "token_type": "bearer",
         }
 
     return JSONResponse(
         status_code=401,
-        content={"authenticated": False, "message": "Access Denied: Invalid Officer Credentials."}
+        content={"authenticated": False, "message": "Access Denied: Invalid Officer Credentials."},
     )
+
 
 # 2. Real-Time Emergency KPIs & System Stats
 @router.get("/stats")
@@ -95,25 +168,33 @@ def get_stats(db: Session = Depends(get_db)):
     available_units = db.query(Unit).filter(Unit.status == "AVAILABLE").count()
     active_shelters = db.query(Shelter).filter(Shelter.status == "ACTIVE").count()
 
+    missions = db.query(DispatchMission).filter(DispatchMission.estimated_time_min > 0).all()
+    avg_eta = round(sum(m.estimated_time_min for m in missions) / len(missions), 1) if missions else 0.0
+
     return {
         "total_incidents": total,
         "critical_incidents": critical,
         "available_units": available_units,
-        "active_shelters": max(active_shelters, 2),
-        "avg_response_time": 21.0
+        "active_shelters": active_shelters,
+        "avg_response_time": avg_eta,
     }
 
-# 3. List Incidents (Ordered by Severity descending)
+
+# 3. List Incidents (Ordered by Severity descending; masks phone PII for public callers)
 @router.get("/incidents")
-def list_incidents(db: Session = Depends(get_db)):
+def list_incidents(request: Request, db: Session = Depends(get_db)):
+    claims = get_optional_claims(request)
+    is_auth = _is_authority(claims)
+
     rows = db.query(Incident).order_by(Incident.composite_severity.desc(), Incident.id.desc()).all()
     formatted = []
     for r in rows:
+        raw_phone = r.reporter_phone or "Emergency Direct Line"
         formatted.append({
             "incident_id": r.incident_code or f"INC-2026-{r.id:04d}",
             "incident_code": r.incident_code or f"INC-2026-{r.id:04d}",
             "reporter_name": r.reporter_name or "Anonymous",
-            "reporter_phone": r.reporter_phone or "Emergency Direct Line",
+            "reporter_phone": raw_phone if is_auth else mask_phone(raw_phone),
             "description": r.description or r.title,
             "demands": r.demands or "",
             "category": r.category or r.disaster_type.capitalize(),
@@ -126,17 +207,19 @@ def list_incidents(db: Session = Depends(get_db)):
             "video_url": r.video_url,
             "status": r.status,
             "assigned_unit": r.assigned_unit_code,
-            "timestamp": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else ""
+            "timestamp": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
         })
     return {"incidents": formatted}
+
 
 # 4. Lookup Incident by Phone or Code
 @router.get("/incidents/lookup")
 def lookup_incident(
+    request: Request,
     query: Optional[str] = Query(None),
     phone: Optional[str] = Query(None),
     code: Optional[str] = Query(None),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     search_str = (query or phone or code or "").strip()
     if not search_str:
@@ -145,31 +228,38 @@ def lookup_incident(
     digits_only = "".join(filter(str.isdigit, search_str))
     search_tail = digits_only[-10:] if len(digits_only) >= 7 else digits_only
 
-    inc = db.query(Incident).filter(
-        (Incident.incident_code == search_str) |
-        (Incident.reporter_phone == search_str) |
-        (Incident.reporter_phone.like(f"%{search_str}%")) |
-        (Incident.reporter_phone.like(f"%{search_tail}%"))
-    ).order_by(Incident.id.desc()).first()
+    filters = [
+        (Incident.incident_code == search_str),
+        (Incident.reporter_phone == search_str),
+    ]
+    if search_tail:
+        filters.append(Incident.reporter_phone.like(f"%{search_tail}%"))
+    else:
+        filters.append(Incident.reporter_phone.like(f"%{search_str}%"))
 
+    from sqlalchemy import or_
+    inc = db.query(Incident).filter(or_(*filters)).order_by(Incident.id.desc()).first()
     if not inc:
         raise HTTPException(status_code=404, detail="No matching disaster report found for the provided details.")
 
-    return enrich_incident_payload(inc, db)
+    is_auth = _is_authority(get_optional_claims(request))
+    return enrich_incident_payload(inc, db, include_pii=is_auth)
+
 
 # 5. Incident Details by Code or ID
 @router.get("/incidents/{code}")
-def get_incident_by_code(code: str, db: Session = Depends(get_db)):
+def get_incident_by_code(code: str, request: Request, db: Session = Depends(get_db)):
     inc = db.query(Incident).filter(
         (Incident.incident_code == code) | (Incident.id == int(code) if code.isdigit() else False)
     ).first()
-
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found.")
 
-    return enrich_incident_payload(inc, db)
+    is_auth = _is_authority(get_optional_claims(request))
+    return enrich_incident_payload(inc, db, include_pii=is_auth)
 
-def enrich_incident_payload(inc: Incident, db: Session):
+
+def enrich_incident_payload(inc: Incident, db: Session, include_pii: bool = False):
     assigned_unit = None
     dispatch = None
     station = None
@@ -188,9 +278,8 @@ def enrich_incident_payload(inc: Incident, db: Session):
                 "speed_kmh": unit.speed_kmh,
                 "latitude": unit.latitude,
                 "longitude": unit.longitude,
-                "status": unit.status
+                "status": unit.status,
             }
-            # Station lookup
             st = db.query(EmergencyStation).filter(EmergencyStation.station_code == unit.station_code).first()
             if st:
                 station = {
@@ -202,10 +291,10 @@ def enrich_incident_payload(inc: Incident, db: Session):
                     "latitude": st.latitude,
                     "longitude": st.longitude,
                     "stockpile_supplies": st.stockpile_supplies,
-                    "status": st.status
+                    "status": st.status,
                 }
 
-    # Strictly match DispatchMission for THIS incident first (never leak another incident's mission)
+    # Strictly match DispatchMission for THIS incident (never leak another incident's mission)
     mission = db.query(DispatchMission).filter(
         DispatchMission.incident_id == inc.id
     ).order_by(DispatchMission.id.desc()).first()
@@ -220,7 +309,7 @@ def enrich_incident_payload(inc: Incident, db: Session):
             "distance_km": round(mission.distance_km if mission.distance_km else dist_actual, 2),
             "travel_time_minutes": round(mission.estimated_time_min, 1),
             "supplies_dispatched": mission.supplies_dispatched,
-            "xai_rationale": mission.xai_rationale
+            "xai_rationale": mission.xai_rationale,
         }
     elif assigned_unit and station:
         dist_km = haversine(station["latitude"], station["longitude"], inc.latitude, inc.longitude)
@@ -233,10 +322,9 @@ def enrich_incident_payload(inc: Incident, db: Session):
             "distance_km": round(dist_km, 2),
             "travel_time_minutes": round(time_mins, 1),
             "supplies_dispatched": assigned_unit["supplies_payload"],
-            "xai_rationale": f"Auto-allocated from nearest station '{station['name']}' ({dist_km:.2f} km). ETA: {time_mins:.1f} mins."
+            "xai_rationale": f"Auto-allocated from nearest station '{station['name']}' ({dist_km:.2f} km). ETA: {time_mins:.1f} mins.",
         }
 
-    # Include fast DB-backed nearest resources (live OSM lookup happens on /nearby-resources so polling stays instant)
     nearest_resources = find_nearest_resources(
         lat=inc.latitude,
         lon=inc.longitude,
@@ -248,22 +336,31 @@ def enrich_incident_payload(inc: Incident, db: Session):
     closest_avail_km = nearest_resources.get("closest_station_km")
     current_dist_km = dispatch["distance_km"] if dispatch else None
     is_distant_dispatch = bool(
-        current_dist_km is not None and (
-            current_dist_km > 50.0 or (
-                closest_avail_km is not None and current_dist_km > max(closest_avail_km + 15.0, closest_avail_km * 3.0)
-            )
+        current_dist_km is not None
+        and (
+            current_dist_km > 50.0
+            or (closest_avail_km is not None and current_dist_km > max(closest_avail_km + 15.0, closest_avail_km * 3.0))
         )
     )
 
+    ai_meta = {}
+    if inc.ai_analysis_json:
+        try:
+            ai_meta = json.loads(inc.ai_analysis_json)
+        except Exception:
+            ai_meta = {}
+
+    raw_phone = inc.reporter_phone or "Emergency Line"
     return {
         "incident": {
             "id": inc.id,
             "incident_code": inc.incident_code,
             "reporter_name": inc.reporter_name or "Anonymous",
-            "reporter_phone": inc.reporter_phone or "Emergency Line",
+            "reporter_phone": raw_phone if include_pii else mask_phone(raw_phone),
             "description": inc.description or inc.title,
             "demands": inc.demands or "",
             "category": inc.category or inc.disaster_type.capitalize(),
+            "disaster_type": inc.disaster_type,
             "needs": inc.needs or "",
             "severity": round(inc.composite_severity or float(inc.priority_level), 1),
             "composite_severity": round(inc.composite_severity or float(inc.priority_level), 1),
@@ -273,7 +370,14 @@ def enrich_incident_payload(inc: Incident, db: Session):
             "assigned_unit_code": inc.assigned_unit_code,
             "image_url": inc.image_url,
             "video_url": inc.video_url,
-            "created_at": inc.created_at.strftime("%Y-%m-%d %H:%M:%S") if inc.created_at else ""
+            "confidence_score": round(inc.confidence_score or 0.0, 3),
+            "confirmations_count": inc.confirmations_count or 1,
+            "ai_engines": {
+                "nlp": (ai_meta.get("nlp") or {}).get("engine", "legacy"),
+                "vision": (ai_meta.get("vision") or {}).get("engine", "none"),
+                "speech": (ai_meta.get("speech") or {}).get("engine", "none"),
+            },
+            "created_at": inc.created_at.strftime("%Y-%m-%d %H:%M:%S") if inc.created_at else "",
         },
         "assigned_unit": assigned_unit,
         "dispatch": dispatch,
@@ -282,7 +386,8 @@ def enrich_incident_payload(inc: Incident, db: Session):
         "nearest_resources": nearest_resources,
     }
 
-# 6. Citizen Emergency Intake (Multipart Form + Multi-Modal AI Gatekeeper)
+
+# 6. Citizen Emergency Intake (Validated GPS & Uploads + Real Multi-Modal AI Gatekeeper)
 @router.post("/incidents/report")
 async def report_incident(
     reporter_name: str = Form(...),
@@ -294,40 +399,67 @@ async def report_incident(
     latitude: float = Form(28.6752),
     longitude: float = Form(77.5020),
     files: List[UploadFile] = File([]),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    trimmed_name = reporter_name.strip()
-    trimmed_phone = reporter_phone.strip()
+    trimmed_name = reporter_name.strip()[:100]
+    trimmed_phone = reporter_phone.strip()[:30]
+    clean_desc = description.strip()[:2000]
 
     if not trimmed_name or not trimmed_phone:
         return JSONResponse(
             status_code=400,
-            content={"status": "error", "message": "Contact details (Full Name and Phone Number) are required."}
+            content={"status": "error", "message": "Contact details (Full Name and Phone Number) are required."},
         )
 
-    # Save uploaded files
-    image_paths = []
-    video_paths = []
-    audio_paths = []
+    if not _is_valid_coords(latitude, longitude):
+        return JSONResponse(
+            status_code=400,
+            content={
+                "status": "error",
+                "message": "Invalid GPS coordinates. Latitude must be between -90 and 90, longitude between -180 and 180.",
+            },
+        )
+
+    # Validate and save uploaded files (strict allowlist + 10 MB cap)
+    image_paths: List[str] = []
+    video_paths: List[str] = []
     primary_img_disk_path = None
     primary_aud_disk_path = None
 
     for f in files:
         if not f.filename:
             continue
-        ext = os.path.splitext(f.filename)[1].lower()
-        unique_fname = f"{int(datetime.utcnow().timestamp() * 1000)}-{uuid.uuid4().hex[:6]}{ext}"
-        saved_disk_path = os.path.join(UPLOADS_DIR, unique_fname)
-        
+        ext = os.path.splitext(os.path.basename(f.filename))[1].lower()
+        if ext not in ALLOWED_UPLOAD_EXTS:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "status": "error",
+                    "message": f"Unsupported or unsafe file type '{ext}'. Allowed: images, videos, and audio clips only.",
+                },
+            )
+
         content = await f.read()
+        if len(content) > settings.MAX_UPLOAD_BYTES:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "status": "error",
+                    "message": f"File '{f.filename}' exceeds the 10 MB maximum upload limit.",
+                },
+            )
+        if not content:
+            continue
+
+        unique_fname = f"{int(_utc_now().timestamp() * 1000)}-{uuid.uuid4().hex[:8]}{ext}"
+        saved_disk_path = os.path.join(UPLOADS_DIR, unique_fname)
         with open(saved_disk_path, "wb") as buffer:
             buffer.write(content)
 
         web_url = f"/uploads/{unique_fname}"
-        if ext in [".webm", ".mp4", ".avi", ".mov", ".mkv", ".3gp", ".ogg"]:
+        if ext in ALLOWED_VIDEO_EXTS:
             video_paths.append(web_url)
-        elif ext in [".wav", ".mp3", ".m4a"]:
-            audio_paths.append(web_url)
+        elif ext in ALLOWED_AUDIO_EXTS:
             if not primary_aud_disk_path:
                 primary_aud_disk_path = saved_disk_path
         else:
@@ -338,8 +470,7 @@ async def report_incident(
     image_url_str = ",".join(image_paths) if image_paths else None
     video_url_str = ",".join(video_paths) if video_paths else None
 
-    # Multi-Modal AI Pipeline Execution:
-    # A. Audio Transcription (Whisper)
+    # A. Speech Transcription (Real Whisper only; never fabricates fake flood text!)
     transcribed_text = ""
     speech_res = None
     if primary_aud_disk_path:
@@ -347,90 +478,126 @@ async def report_incident(
         if speech_res.get("success"):
             transcribed_text = speech_res.get("text", "")
 
-    corpus_text = f"{description} {demands or ''} {needs or ''} {transcribed_text}".strip()
+    corpus_text = f"{clean_desc} {demands or ''} {needs or ''} {transcribed_text}".strip()
 
-    # B. NLP Classification
+    # B. Real CrisisMMD v2.0 NLP Ensemble + Multilingual Lexicon
     nlp_res = nlp_classifier.classify_text(corpus_text)
-    inferred_cat = category or nlp_res["disaster_type"].replace("_", " ").title()
+    inferred_cat = (category or "").strip() or nlp_res["disaster_type"].replace("_", " ").title()
 
-    # C. YOLO Vision Damage & Authenticity Validation
+    # C. Real MobileNetV3-Small Vision Validation + OpenCV Hazard Hints
     vision_res = None
     if primary_img_disk_path:
         vision_res = vision_validator.analyze_image(primary_img_disk_path)
 
-    # D. Verification Gate: Multimodal Confidence Fusion
+    # D. Multimodal Verification Gate
     gate_res = verification_gate.evaluate_verification(
         nlp_res=nlp_res,
         vision_res=vision_res,
-        speech_res=speech_res,
-        has_gps=bool(latitude and longitude)
+        speech_res=speech_res if (speech_res and speech_res.get("success")) else None,
+        has_gps=True,
     )
 
-    # Check for fake / prank / non-disaster submission
-    lower_desc = corpus_text.lower()
-    prank_triggers = ["pizza", "prank", "test 123", "just testing", "fake report", "fool", "party", "movie", "game", "testing"]
-    has_disaster_keyword = any(score > 0.05 for score in nlp_res.get("all_scores", {}).values())
-    is_obvious_prank = any(pt in lower_desc for pt in prank_triggers) and not has_disaster_keyword
+    # Strict prank / non-disaster block (uses NLP prank signal + authenticity checks)
+    has_disaster_cue = bool(nlp_res.get("has_keyword_cue")) or (
+        nlp_res.get("ml_confidence", 0.0) >= 0.55 and nlp_res.get("disaster_type") != "general_emergency"
+    )
+    is_prank = bool(nlp_res.get("is_prank_signal"))
+    vision_confirmed = bool(vision_res and vision_res.get("is_disaster_detected"))
 
-    if is_obvious_prank or (not gate_res["is_verified"] and gate_res["fused_confidence"] < 0.35 and not has_disaster_keyword):
-        logger.warning(f"🚨 [AI Gatekeeper BLOCKED] Fake report from '{trimmed_name}' ({trimmed_phone}): {corpus_text}")
+    if is_prank or (not has_disaster_cue and not vision_confirmed and not transcribed_text):
+        logger.warning(f"[AI Gatekeeper BLOCKED] Prank/non-disaster report from '{trimmed_name}': {corpus_text[:120]}")
         return JSONResponse(
             status_code=403,
             content={
                 "status": "rejected_fake",
                 "is_fake": True,
-                "title": "Emergency Alert Flagged as Fake / Prank",
-                "fake_reason": "AI Authenticity Filter detected zero disaster hazard signatures or anomalous prank phraseology.",
-                "warning_message": "PLEASE DO NOT SUBMIT FAKE DISASTER REPORTS. False emergency calls waste critical life-saving rescue vehicles, jeopardize real victims' lives, and are subject to legal penalties under the Disaster Management Act.",
-                "message": "Report rejected by LifeLine Multi-Modal AI Authenticity Gatekeeper."
-            }
+                "title": "Emergency Alert Flagged as Fake / Non-Disaster",
+                "fake_reason": "AI Authenticity Filter detected prank phraseology or zero verified disaster signals.",
+                "warning_message": "PLEASE DO NOT SUBMIT FAKE DISASTER REPORTS. False emergency calls waste critical life-saving rescue vehicles and are punishable under the Disaster Management Act.",
+                "message": "Report rejected by LifeLine Multi-Modal AI Authenticity Gatekeeper.",
+            },
         )
 
-    # E. Priority Classification (1.0 to 5.0)
+    # E. Priority Classification (1 to 5)
     prio_res = priority_classifier.compute_priority(
         disaster_type=nlp_res["disaster_type"],
         damage_score=vision_res.get("damage_score", 0.5) if vision_res else 0.4,
         victims_count=nlp_res.get("extracted_victims", 0),
-        nlp_urgency_score=nlp_res.get("urgency_score", 0.3)
+        nlp_urgency_score=nlp_res.get("urgency_score", 0.3),
     )
-    prio_level = prio_res["priority_level"]
     composite_sev = round(min(5.0, prio_res.get("composite_score", 0.7) * 4.0 + 1.0), 1)
 
-    # F. Equation 3.1 Duplicate Detection: S = αT + βI + γG (α=0.45, β=0.35, γ=0.20)
+    # F. REAL Equation 3.1 Duplicate Detection (S = αT + βI + γG + type compatibility!)
     active_incidents = db.query(Incident).filter(Incident.status != "RESOLVED").all()
-    matched_inc = None
+    new_fp = vision_res.get("image_fingerprint", "") if vision_res else ""
+    new_report_payload = {
+        "description": clean_desc,
+        "transcribed_text": transcribed_text,
+        "disaster_type": nlp_res["disaster_type"],
+        "image_fingerprint": new_fp,
+        "latitude": latitude,
+        "longitude": longitude,
+    }
 
+    best_dup = None
+    best_dup_score = -1.0
     for inc in active_incidents:
-        dist_km = haversine(latitude, longitude, inc.latitude, inc.longitude)
-        if dist_km <= 0.150:  # 150 meters spatial proximity
-            matched_inc = inc
-            break
+        # Never merge two clearly different disaster types (e.g., Fire vs. Medical Heart Attack at same building!)
+        if (
+            nlp_res["disaster_type"] != "general_emergency"
+            and inc.disaster_type != "general_emergency"
+            and nlp_res["disaster_type"] != inc.disaster_type
+        ):
+            continue
 
-    if matched_inc:
-        # Merge report into existing incident
+        inc_fp = ""
+        if inc.ai_analysis_json:
+            try:
+                inc_fp = ((json.loads(inc.ai_analysis_json)).get("vision") or {}).get("image_fingerprint", "")
+            except Exception:
+                inc_fp = ""
+
+        eval_res = duplicate_detector.evaluate_duplicate(new_report_payload, {
+            "id": inc.id,
+            "title": inc.title or "",
+            "disaster_type": inc.disaster_type or "",
+            "description": inc.description or "",
+            "image_fingerprint": inc_fp,
+            "latitude": inc.latitude,
+            "longitude": inc.longitude,
+        })
+        if eval_res["is_duplicate"] and eval_res["composite_score"] > best_dup_score:
+            best_dup_score = eval_res["composite_score"]
+            best_dup = (inc, eval_res)
+
+    if best_dup:
+        matched_inc, dup_eval = best_dup
         matched_inc.confirmations_count = (matched_inc.confirmations_count or 1) + 1
-        matched_inc.composite_severity = min(5.0, round((matched_inc.composite_severity or 3.0) + 0.3, 1))
-        
+        matched_inc.composite_severity = min(5.0, round((matched_inc.composite_severity or 3.0) + 0.2, 1))
+        matched_inc.updated_at = _utc_now()
         all_imgs = [matched_inc.image_url, image_url_str]
         matched_inc.image_url = ",".join(filter(None, all_imgs)) if any(all_imgs) else None
-        
         all_vids = [matched_inc.video_url, video_url_str]
         matched_inc.video_url = ",".join(filter(None, all_vids)) if any(all_vids) else None
-
         db.commit()
 
+        await _broadcast("duplicate_merged", {"incident_code": matched_inc.incident_code})
         return {
             "status": "success",
             "incident_code": matched_inc.incident_code,
             "category": matched_inc.category or inferred_cat,
             "composite_severity": matched_inc.composite_severity,
             "is_duplicate": True,
-            "message": "Report merged with existing nearby disaster incident."
+            "duplicate_similarity": dup_eval["composite_score"],
+            "message": f"Report merged with matching nearby {matched_inc.category} incident (S = {dup_eval['composite_score']:.2f}).",
         }
 
     # Create New Incident
     cnt = db.query(Incident).count() + 1
     inc_code = f"INC-2026-{cnt:04d}"
+    while db.query(Incident).filter(Incident.incident_code == inc_code).first():
+        cnt += 1
+        inc_code = f"INC-2026-{cnt:04d}"
 
     new_incident = Incident(
         incident_code=inc_code,
@@ -443,9 +610,9 @@ async def report_incident(
         longitude=longitude,
         reporter_name=trimmed_name,
         reporter_phone=trimmed_phone,
-        description=description,
-        demands=demands or "",
-        needs=needs or "",
+        description=clean_desc,
+        demands=(demands or "").strip()[:1000],
+        needs=(needs or "").strip()[:500],
         image_url=image_url_str,
         video_url=video_url_str,
         composite_severity=composite_sev,
@@ -454,31 +621,33 @@ async def report_incident(
         ai_analysis_json=json.dumps({
             "nlp": nlp_res,
             "vision": vision_res,
+            "speech": speech_res,
             "gate": gate_res,
-            "priority": prio_res
-        })
+            "priority": prio_res,
+        }),
+        created_at=_utc_now(),
+        updated_at=_utc_now(),
     )
     db.add(new_incident)
     db.flush()
 
-    # Create associated Report entry
-    new_report = Report(
+    db.add(Report(
         ticket_id=str(uuid.uuid4())[:8].upper(),
         incident_id=new_incident.id,
-        description=description,
+        description=clean_desc,
         transcribed_text=transcribed_text or None,
         disaster_type=nlp_res["disaster_type"],
         photo_url=image_url_str,
         latitude=latitude,
         longitude=longitude,
-        is_verified=True,
+        is_verified=gate_res["is_verified"],
         verification_confidence=gate_res["fused_confidence"],
-        status="verified"
-    )
-    db.add(new_report)
+        status="verified" if gate_res["is_verified"] else "submitted",
+        created_at=_utc_now(),
+    ))
     db.flush()
 
-    # G. Proximity-First Geospatial Dispatch Engine (with live OSM discovery if no local unit < 25 km)
+    # G. Proximity-First Geospatial Dispatch (live OSM discovery if no DB unit < 25 km)
     try:
         ensure_local_resources_for_location(latitude, longitude, db, max_acceptable_km=25.0, allow_live=True)
     except Exception as exc:
@@ -504,24 +673,23 @@ async def report_incident(
     if chosen_unit:
         chosen_dist = round(chosen_dist, 2)
         chosen_time = round(chosen_time, 1)
-
-        # Update Incident & Unit Status
         new_incident.status = "DISPATCHED"
         new_incident.assigned_unit_code = chosen_unit.unit_code
         chosen_unit.status = "DISPATCHED"
-        chosen_unit.last_dispatch_at = datetime.utcnow()
+        chosen_unit.last_dispatch_at = _utc_now()
 
-        mission = DispatchMission(
+        db.add(DispatchMission(
             incident_id=new_incident.id,
             unit_code=chosen_unit.unit_code,
             status="dispatched",
             distance_km=chosen_dist,
             estimated_time_min=chosen_time,
             supplies_dispatched=chosen_unit.supplies_payload,
-            xai_rationale=rationale
-        )
-        db.add(mission)
+            xai_rationale=rationale,
+            dispatched_at=_utc_now(),
+        ))
         db.commit()
+        await _broadcast("dispatched", {"incident_code": inc_code, "unit_code": chosen_unit.unit_code})
 
         return {
             "status": "success",
@@ -538,24 +706,35 @@ async def report_incident(
             "travel_time_minutes": chosen_time,
             "supplies_dispatched": chosen_unit.supplies_payload,
             "nearest_resources": nearest_resources,
-            "message": f"Disaster verified. Nearest rescue station '{chosen_unit.station_name}' has immediately dispatched {chosen_unit.type} ({chosen_unit.unit_code}) with essential life-saving supplies ({chosen_dist} km away). ETA: {chosen_time} mins."
-        }
-    else:
-        db.commit()
-        return {
-            "status": "success",
-            "incident_code": inc_code,
-            "category": inferred_cat,
-            "severity_level": composite_sev,
-            "is_duplicate": False,
-            "is_dispatched": False,
-            "nearest_resources": nearest_resources,
-            "message": "Incident report verified and logged. All emergency units currently engaged; queued for next returning response team."
+            "ai_engines": {
+                "nlp": nlp_res.get("engine"),
+                "vision": vision_res.get("engine") if vision_res else "none",
+                "speech": speech_res.get("engine") if speech_res else "none",
+            },
+            "message": f"Disaster verified. Nearest rescue station '{chosen_unit.station_name}' dispatched {chosen_unit.type} ({chosen_unit.unit_code}) ({chosen_dist} km away, ETA: {chosen_time} mins).",
         }
 
-# 7. Manual Dispatch Override (Human-in-the-Loop)
+    db.commit()
+    await _broadcast("new_incident", {"incident_code": inc_code})
+    return {
+        "status": "success",
+        "incident_code": inc_code,
+        "category": inferred_cat,
+        "severity_level": composite_sev,
+        "is_duplicate": False,
+        "is_dispatched": False,
+        "nearest_resources": nearest_resources,
+        "message": "Incident report verified and logged. All emergency units currently engaged; queued for next returning team.",
+    }
+
+
+# 7. Manual Dispatch Override (Authority RBAC Required!)
 @router.post("/incidents/assign-manual")
-def assign_manual(payload: AssignManualRequest, db: Session = Depends(get_db)):
+async def assign_manual(
+    payload: AssignManualRequest,
+    claims: Dict[str, Any] = Depends(require_authority),
+    db: Session = Depends(get_db),
+):
     inc = db.query(Incident).filter(Incident.incident_code == payload.incident_code).first()
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found.")
@@ -564,39 +743,99 @@ def assign_manual(payload: AssignManualRequest, db: Session = Depends(get_db)):
     if not unit:
         raise HTTPException(status_code=404, detail="Unit not found.")
 
+    # Free previously assigned unit if switching units
+    if inc.assigned_unit_code and inc.assigned_unit_code != unit.unit_code:
+        old_u = db.query(Unit).filter(Unit.unit_code == inc.assigned_unit_code).first()
+        if old_u:
+            old_u.status = "AVAILABLE"
+
     dist_km = haversine(unit.latitude, unit.longitude, inc.latitude, inc.longitude)
-    time_mins = round(((dist_km / max(unit.speed_kmh, 20.0)) * 60.0), 1)
-    rationale = f"Human Commander Manual Override: Unit {unit.unit_code} assigned to incident {inc.incident_code} (Est. {time_mins} mins travel time)."
+    time_mins = round((dist_km / max(unit.speed_kmh, 20.0)) * 60.0, 1)
+    officer = claims.get("name") or claims.get("sub") or "Authority Commander"
+    rationale = f"Manual Override by {officer}: Unit {unit.unit_code} assigned to {inc.incident_code} ({dist_km:.2f} km, Est. {time_mins} mins)."
 
     inc.status = "DISPATCHED"
     inc.assigned_unit_code = unit.unit_code
+    inc.updated_at = _utc_now()
     unit.status = "DISPATCHED"
-    unit.last_dispatch_at = datetime.utcnow()
+    unit.last_dispatch_at = _utc_now()
 
-    mission = DispatchMission(
+    db.add(DispatchMission(
         incident_id=inc.id,
         unit_code=unit.unit_code,
         status="dispatched",
         distance_km=round(dist_km, 2),
         estimated_time_min=time_mins,
         supplies_dispatched=unit.supplies_payload,
-        xai_rationale=rationale
-    )
-    db.add(mission)
+        xai_rationale=rationale,
+        dispatched_at=_utc_now(),
+    ))
     db.commit()
+    await _broadcast("dispatched", {"incident_code": inc.incident_code, "unit_code": unit.unit_code})
 
     return {
         "status": "success",
         "incident_code": inc.incident_code,
         "unit_code": unit.unit_code,
+        "distance_km": round(dist_km, 2),
         "travel_time_minutes": time_mins,
-        "rationale": rationale
+        "rationale": rationale,
     }
 
-# 8. Automated Multi-Incident Resource Allocation Solver (strict proximity-first)
+
+# 7b. Incident Lifecycle Status Update (Auto-releases unit when RESOLVED!)
+@router.patch("/incidents/{code}/status")
+async def update_incident_status(
+    code: str,
+    payload: UpdateStatusRequest,
+    claims: Dict[str, Any] = Depends(require_authority),
+    db: Session = Depends(get_db),
+):
+    inc = db.query(Incident).filter(Incident.incident_code == code).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found.")
+
+    new_status = payload.status.strip().upper()
+    if new_status not in VALID_INCIDENT_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid status '{new_status}'. Allowed: {sorted(VALID_INCIDENT_STATUSES)}",
+        )
+
+    inc.status = new_status
+    inc.updated_at = _utc_now()
+
+    released_unit = None
+    if new_status == "RESOLVED" and inc.assigned_unit_code:
+        u = db.query(Unit).filter(Unit.unit_code == inc.assigned_unit_code).first()
+        if u:
+            u.status = "AVAILABLE"
+            released_unit = u.unit_code
+        active_mission = db.query(DispatchMission).filter(
+            DispatchMission.incident_id == inc.id
+        ).order_by(DispatchMission.id.desc()).first()
+        if active_mission:
+            active_mission.status = "completed"
+            active_mission.completed_at = _utc_now()
+
+    db.commit()
+    await _broadcast("status_updated", {"incident_code": inc.incident_code, "status": new_status})
+
+    return {
+        "status": "success",
+        "incident_code": inc.incident_code,
+        "new_status": new_status,
+        "released_unit": released_unit,
+    }
+
+
+# 8. Automated Multi-Incident Resource Allocation Solver (Authority RBAC Required!)
 @router.post("/ml/optimize-dispatch")
-def optimize_dispatch(db: Session = Depends(get_db)):
-    unassigned = db.query(Incident).filter(Incident.status.in_(["QUEUED", "verifying", "verified"])).all()
+async def optimize_dispatch(
+    claims: Dict[str, Any] = Depends(require_authority),
+    db: Session = Depends(get_db),
+):
+    unassigned = db.query(Incident).filter(Incident.status.in_(["QUEUED", "verifying", "verified", "VERIFIED"])).all()
     if not unassigned:
         return {"dispatch_plan": [], "message": "No unassigned incidents."}
 
@@ -625,23 +864,22 @@ def optimize_dispatch(db: Session = Depends(get_db)):
             assigned_unit_ids.add(best_unit.unit_code)
             min_time = round(min_time, 1)
             best_dist = round(best_dist, 2)
-
             inc.status = "DISPATCHED"
             inc.assigned_unit_code = best_unit.unit_code
+            inc.updated_at = _utc_now()
             best_unit.status = "DISPATCHED"
-            best_unit.last_dispatch_at = datetime.utcnow()
+            best_unit.last_dispatch_at = _utc_now()
 
-            mission = DispatchMission(
+            db.add(DispatchMission(
                 incident_id=inc.id,
                 unit_code=best_unit.unit_code,
                 status="dispatched",
                 distance_km=best_dist,
                 estimated_time_min=min_time,
                 supplies_dispatched=best_unit.supplies_payload,
-                xai_rationale=rationale
-            )
-            db.add(mission)
-
+                xai_rationale=rationale,
+                dispatched_at=_utc_now(),
+            ))
             dispatch_plan.append({
                 "unit_code": best_unit.unit_code,
                 "incident_code": inc.incident_code,
@@ -650,30 +888,35 @@ def optimize_dispatch(db: Session = Depends(get_db)):
                 "distance_km": best_dist,
                 "travel_time_minutes": min_time,
                 "supplies_payload": best_unit.supplies_payload,
-                "xai_rationale": rationale
+                "xai_rationale": rationale,
             })
 
     db.commit()
+    await _broadcast("batch_dispatched", {"count": len(dispatch_plan)})
     return {"dispatch_plan": dispatch_plan}
 
 
-# 8b. Re-allocate Nearest Available Resource to an Existing Incident (fixes distant legacy dispatches!)
+# 8b. Re-allocate Nearest Available Resource to an Existing Incident
 @router.post("/incidents/{code}/reallocate-nearest")
-def reallocate_nearest(code: str, db: Session = Depends(get_db)):
+async def reallocate_nearest(code: str, request: Request, db: Session = Depends(get_db)):
     inc = db.query(Incident).filter(
         (Incident.incident_code == code) | (Incident.id == int(code) if code.isdigit() else False)
     ).first()
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found.")
 
-    # Free previously assigned unit if one exists so it's not stranded
     old_unit_code = inc.assigned_unit_code
     if old_unit_code:
-        old_u = db.query(Unit).filter(Unit.unit_code == old_unit_code).first()
-        if old_u:
-            old_u.status = "AVAILABLE"
+        other_active = db.query(Incident).filter(
+            Incident.id != inc.id,
+            Incident.assigned_unit_code == old_unit_code,
+            Incident.status != "RESOLVED",
+        ).first()
+        if not other_active:
+            old_u = db.query(Unit).filter(Unit.unit_code == old_unit_code).first()
+            if old_u:
+                old_u.status = "AVAILABLE"
 
-    # Discover real local OpenStreetMap stations/units if none exist within 25 km
     try:
         ensure_local_resources_for_location(inc.latitude, inc.longitude, db, max_acceptable_km=25.0, allow_live=True)
     except Exception as exc:
@@ -694,10 +937,11 @@ def reallocate_nearest(code: str, db: Session = Depends(get_db)):
     best_time = round(best_time, 1)
     inc.status = "DISPATCHED"
     inc.assigned_unit_code = best_unit.unit_code
+    inc.updated_at = _utc_now()
     best_unit.status = "DISPATCHED"
-    best_unit.last_dispatch_at = datetime.utcnow()
+    best_unit.last_dispatch_at = _utc_now()
 
-    mission = DispatchMission(
+    db.add(DispatchMission(
         incident_id=inc.id,
         unit_code=best_unit.unit_code,
         status="dispatched",
@@ -705,11 +949,13 @@ def reallocate_nearest(code: str, db: Session = Depends(get_db)):
         estimated_time_min=best_time,
         supplies_dispatched=best_unit.supplies_payload,
         xai_rationale=f"Re-allocated nearest resource: {rationale}",
-    )
-    db.add(mission)
+        dispatched_at=_utc_now(),
+    ))
     db.commit()
+    await _broadcast("reallocated", {"incident_code": inc.incident_code, "unit_code": best_unit.unit_code})
 
-    payload = enrich_incident_payload(inc, db)
+    is_auth = _is_authority(get_optional_claims(request))
+    payload = enrich_incident_payload(inc, db, include_pii=is_auth)
     payload["reallocated_from"] = old_unit_code
     payload["message"] = (
         f"Re-allocated nearest unit {best_unit.unit_code} from '{best_unit.station_name}' "
@@ -742,15 +988,16 @@ def get_incident_nearby_resources(code: str, db: Session = Depends(get_db)):
     )
 
 
-# 8d. Nearest Resources for Any Coordinates (used by citizen map/intake preview)
+# 8d. Nearest Resources for Any Coordinates
 @router.get("/nearby-resources")
 def get_nearby_resources_by_coords(
-    lat: float = Query(...),
-    lon: float = Query(...),
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
     live: bool = Query(True),
     db: Session = Depends(get_db),
 ):
     return find_nearest_resources(lat=lat, lon=lon, db=db, limit_per_group=6, allow_live=live)
+
 
 # 9. Response Units
 @router.get("/units")
@@ -769,11 +1016,12 @@ def get_units(db: Session = Depends(get_db)):
                 "speed_kmh": u.speed_kmh,
                 "latitude": u.latitude,
                 "longitude": u.longitude,
-                "status": u.status
+                "status": u.status,
             }
             for u in units
         ]
     }
+
 
 # 10. Shelters
 @router.get("/shelters")
@@ -788,11 +1036,12 @@ def get_shelters(db: Session = Depends(get_db)):
                 "longitude": s.longitude,
                 "total_capacity": s.total_capacity,
                 "occupied_beds": s.occupied_beds,
-                "status": s.status
+                "status": s.status,
             }
             for s in shelters
         ]
     }
+
 
 # 11. Emergency Stations and Attached Fleets
 @router.get("/stations")
@@ -807,7 +1056,7 @@ def get_stations(db: Session = Depends(get_db)):
                 "unit_code": u.unit_code,
                 "type": u.type,
                 "status": u.status,
-                "supplies_payload": u.supplies_payload
+                "supplies_payload": u.supplies_payload,
             }
             for u in units if u.station_code == st.station_code
         ]
@@ -821,6 +1070,6 @@ def get_stations(db: Session = Depends(get_db)):
             "longitude": st.longitude,
             "stockpile_supplies": st.stockpile_supplies,
             "status": st.status,
-            "fleet": fleet
+            "fleet": fleet,
         })
     return {"stations": enriched}
