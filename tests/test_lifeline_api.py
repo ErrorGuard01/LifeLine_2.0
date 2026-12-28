@@ -82,5 +82,62 @@ class TestLifeLineAPI(unittest.TestCase):
         self.assertEqual(data.get("status"), "success")
         self.assertTrue(data.get("incident_code").startswith("INC-2026-"))
 
+    def test_nearest_dispatch_outside_ncr_assam(self):
+        """Regression test for screenshot bug: Assam/Meghalaya report must NOT dispatch Ghaziabad."""
+        res = self.client.post("/api/incidents/report", data={
+            "reporter_name": "Citizen Assam",
+            "reporter_phone": "+91 98640 12345",
+            "description": "Severe fire and smoke trapped families near Bongaigaon highway, urgent fire tender needed!",
+            "category": "Fire",
+            "demands": "Fire tender and medical aid",
+            "latitude": 26.1900,
+            "longitude": 90.5700,
+        })
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data.get("is_dispatched"))
+        self.assertLess(data.get("distance_km", 9999), 20.0, f"Dispatched too far: {data}")
+        self.assertLess(data.get("travel_time_minutes", 9999), 45.0)
+        self.assertNotIn("Ghaziabad", data.get("station_name", ""))
+
+        inc_code = data["incident_code"]
+
+        # Verify nearest-resources endpoint returns sorted lists
+        nr_res = self.client.get(f"/api/nearby-resources?lat=26.1900&lon=90.5700&live=false")
+        self.assertEqual(nr_res.status_code, 200)
+        nr = nr_res.json()
+        for key in ("nearest_stations", "nearest_hospitals", "nearest_shelters"):
+            items = nr.get(key, [])
+            self.assertGreaterEqual(len(items), 1)
+            dists = [x["distance_km"] for x in items]
+            self.assertEqual(dists, sorted(dists), f"{key} not sorted by distance: {dists}")
+
+        # Simulate stale Ghaziabad assignment and verify reallocate-nearest snaps back to Assam!
+        self.client.post("/api/incidents/assign-manual", json={
+            "incident_code": inc_code,
+            "unit_code": "FIRE-ENGINE-01",
+        })
+        stale = self.client.get(f"/api/incidents/{inc_code}").json()
+        self.assertTrue(stale.get("is_distant_dispatch"), f"Expected distant flag on stale Ghaziabad dispatch: {stale}")
+
+        realloc = self.client.post(f"/api/incidents/{inc_code}/reallocate-nearest")
+        self.assertEqual(realloc.status_code, 200)
+        rdata = realloc.json()
+        self.assertFalse(rdata.get("is_distant_dispatch"))
+        self.assertLess(rdata["dispatch"]["distance_km"], 20.0)
+        self.assertNotIn("Ghaziabad", rdata["station"]["name"])
+
+    def test_safe_routing_dynamic_region(self):
+        """Ensure safe_routing_engine builds a local grid outside NCR instead of snapping to Ghaziabad."""
+        from backend.app.ai.safe_routing import safe_routing_engine
+        route = safe_routing_engine.calculate_safe_route(
+            start_lat=26.1445, start_lon=91.7362,
+            end_lat=26.1650, end_lon=91.7600,
+        )
+        self.assertLess(route["distance_km"], 20.0)
+        coords = route["geojson"]["geometry"]["coordinates"]
+        for lon, lat in coords:
+            self.assertTrue(25.0 < lat < 27.5 and 90.5 < lon < 93.0, f"Route escaped local region: {(lat, lon)}")
+
 if __name__ == "__main__":
     unittest.main()

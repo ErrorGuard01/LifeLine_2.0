@@ -15,11 +15,17 @@ class SafeRoutingEngine:
 
     def __init__(self):
         self.graph = nx.DiGraph()
-        self._build_road_network_grid()
+        self.grid_center = (28.67, 77.45)
+        self.grid_step = 0.015
+        self.grid_size = 9
+        self._build_road_network_grid(*self.grid_center, grid_size=self.grid_size, step=self.grid_step)
 
     def _build_road_network_grid(self, center_lat=28.67, center_lon=77.45, grid_size=9, step=0.015):
-        """Build synthetic topological road network grid for NCR / Ghaziabad / Delhi region."""
+        """Build synthetic topological road network grid centered on any disaster region."""
         self.graph.clear()
+        self.grid_center = (center_lat, center_lon)
+        self.grid_step = step
+        self.grid_size = grid_size
         
         nodes = {}
         idx = 0
@@ -57,6 +63,19 @@ class SafeRoutingEngine:
                 closest_node = node
         return closest_node
 
+    def _ensure_grid_covers(self, start_lat: float, start_lon: float, end_lat: float, end_lon: float):
+        """Dynamically rebuild the local 9x9 road grid centered on the actual dispatch region."""
+        mid_lat = (start_lat + end_lat) / 2.0
+        mid_lon = (start_lon + end_lon) / 2.0
+        span_km = haversine_distance_km(start_lat, start_lon, end_lat, end_lon)
+        dist_from_center = haversine_distance_km(mid_lat, mid_lon, self.grid_center[0], self.grid_center[1])
+        half_coverage_km = (self.grid_size // 2) * self.grid_step * 111.0
+        if dist_from_center > max(12.0, half_coverage_km) or span_km > max(12.0, half_coverage_km * 1.4):
+            # Choose grid step so the 9x9 graph comfortably spans both unit and incident
+            desired_half_deg = max(0.06, (span_km * 0.8) / 111.0)
+            step = min(0.25, max(0.015, desired_half_deg / 4.0))
+            self._build_road_network_grid(center_lat=mid_lat, center_lon=mid_lon, grid_size=9, step=step)
+
     def calculate_safe_route(
         self,
         start_lat: float,
@@ -69,6 +88,7 @@ class SafeRoutingEngine:
         Graph search complexity: O(E log V).
         """
         hazard_zones = hazard_zones or []
+        self._ensure_grid_covers(start_lat, start_lon, end_lat, end_lon)
         start_node = self.find_nearest_node(start_lat, start_lon)
         end_node = self.find_nearest_node(end_lat, end_lon)
 

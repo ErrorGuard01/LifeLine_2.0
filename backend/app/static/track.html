@@ -143,6 +143,22 @@
         </div>
       </div>
 
+      <!-- Distant / Legacy Dispatch Warning Banner (auto-shown if assigned unit > 50 km away) -->
+      <div id="distantDispatchBanner" class="hidden bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl p-4 shadow-sm flex flex-wrap justify-between items-center gap-3">
+        <div class="flex items-start gap-3">
+          <div class="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center text-base shrink-0 mt-0.5">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+          </div>
+          <div class="text-xs leading-relaxed">
+            <div class="font-bold text-amber-950 text-sm">A Closer Emergency Resource Is Available!</div>
+            <div id="distantDispatchMsg" class="text-amber-800">The currently assigned unit is far from this disaster location. Re-allocate to dispatch the nearest available rescue station automatically.</div>
+          </div>
+        </div>
+        <button type="button" id="reallocateNearestBtn" class="bg-amber-600 hover:bg-amber-500 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-sm transition flex items-center gap-1.5 cursor-pointer shrink-0">
+          <i class="fa-solid fa-location-arrow"></i> Re-allocate Nearest Unit Now
+        </button>
+      </div>
+
       <!-- Emergency Station Origin & Rapid Dispatch Card -->
       <div id="stationCard" class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
         <div class="flex flex-wrap justify-between items-center gap-3">
@@ -183,6 +199,42 @@
             <span class="text-slate-500 block text-[11px]">Fastest Transit Estimate:</span>
             <span id="transitEtaDisplay" class="font-bold text-emerald-700 text-sm">-- mins</span>
           </div>
+        </div>
+      </div>
+
+      <!-- Nearest Possible Emergency Resources Panel -->
+      <div id="nearestResourcesCard" class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
+        <div class="flex flex-wrap justify-between items-center gap-3">
+          <div>
+            <h4 class="text-xs font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
+              <i class="fa-solid fa-radar text-indigo-600 text-sm"></i> Nearest Emergency Resources to Disaster Location
+            </h4>
+            <p id="nearestSummaryText" class="text-[11px] text-slate-500 mt-0.5">Ranked strictly by distance (km) and estimated arrival time from the incident coordinates.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="refreshNearbyBtn" class="text-[11px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold px-3 py-1.5 rounded-xl transition flex items-center gap-1.5 cursor-pointer">
+              <i class="fa-solid fa-rotate"></i> Find Live Nearby
+            </button>
+            <button type="button" id="cardReallocateBtn" class="text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-1.5 rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-sm">
+              <i class="fa-solid fa-bolt"></i> Dispatch Nearest
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5 text-[11px] font-bold">
+          <button type="button" data-nr-tab="stations" class="nr-tab px-3 py-1.5 rounded-lg bg-slate-900 text-white border border-slate-900 cursor-pointer">
+            <i class="fa-solid fa-building-shield mr-1"></i> Rescue Stations (<span id="nrStationsCount">0</span>)
+          </button>
+          <button type="button" data-nr-tab="hospitals" class="nr-tab px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200 cursor-pointer">
+            <i class="fa-solid fa-hospital mr-1"></i> Hospitals (<span id="nrHospitalsCount">0</span>)
+          </button>
+          <button type="button" data-nr-tab="shelters" class="nr-tab px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200 cursor-pointer">
+            <i class="fa-solid fa-house-flag mr-1"></i> Shelters (<span id="nrSheltersCount">0</span>)
+          </button>
+        </div>
+
+        <div id="nearestResourcesList" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+          <div class="text-slate-400 italic col-span-full py-4 text-center">Calculating nearest stations, hospitals, and shelters...</div>
         </div>
       </div>
 

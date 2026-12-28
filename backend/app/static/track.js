@@ -4,6 +4,10 @@ let victimMarker = null;
 let unitMarker = null;
 let stationMarker = null;
 let trajectoryLine = null;
+let nearbyMarkersLayer = null;
+let activeNearbyTab = 'stations';
+let lastNearbyData = null;
+let lastLiveFetchCode = null;
 let currentIncidentCode = null;
 let pollInterval = null;
 let allIncidents = [];
@@ -12,8 +16,229 @@ let hasFitBounds = false;
 document.addEventListener("DOMContentLoaded", () => {
   detectInterfaceMode();
   setupLookupControls();
+  setupNearbyControls();
   initIncidentResolution();
 });
+
+function setupNearbyControls() {
+  document.querySelectorAll('.nr-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeNearbyTab = btn.dataset.nrTab || 'stations';
+      document.querySelectorAll('.nr-tab').forEach(b => {
+        if (b.dataset.nrTab === activeNearbyTab) {
+          b.className = "nr-tab px-3 py-1.5 rounded-lg bg-slate-900 text-white border border-slate-900 cursor-pointer";
+        } else {
+          b.className = "nr-tab px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200 cursor-pointer";
+        }
+      });
+      if (lastNearbyData) renderNearestResources(lastNearbyData);
+    });
+  });
+
+  const refreshBtn = document.getElementById('refreshNearbyBtn');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', () => fetchLiveNearbyForCurrent(true));
+  }
+
+  ['reallocateNearestBtn', 'cardReallocateBtn'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', reallocateNearestUnit);
+  });
+}
+
+async function fetchLiveNearbyForCurrent(force = false) {
+  if (!currentIncidentCode) return;
+  if (!force && lastLiveFetchCode === currentIncidentCode) return;
+  lastLiveFetchCode = currentIncidentCode;
+
+  const btn = document.getElementById('refreshNearbyBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Searching Nearby...`;
+  }
+  try {
+    const res = await fetch(`/api/incidents/${encodeURIComponent(currentIncidentCode)}/nearby-resources`);
+    if (res.ok) {
+      const data = await res.json();
+      lastNearbyData = data;
+      renderNearestResources(data);
+    }
+  } catch (err) {
+    console.warn("Live nearby resource lookup skipped:", err);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = `<i class="fa-solid fa-rotate"></i> Find Live Nearby`;
+    }
+  }
+}
+
+async function reallocateNearestUnit() {
+  if (!currentIncidentCode) return;
+  const btns = ['reallocateNearestBtn', 'cardReallocateBtn']
+    .map(id => document.getElementById(id))
+    .filter(Boolean);
+  btns.forEach(b => {
+    b.disabled = true;
+    b.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Re-allocating...`;
+  });
+  try {
+    const res = await fetch(`/api/incidents/${encodeURIComponent(currentIncidentCode)}/reallocate-nearest`, {
+      method: 'POST',
+    });
+    const data = await res.json();
+    if (res.ok) {
+      hasFitBounds = false;
+      lastLiveFetchCode = null;
+      if (data.nearest_resources) {
+        lastNearbyData = data.nearest_resources;
+        renderNearestResources(data.nearest_resources);
+      }
+      await fetchIncidentTracker();
+      await fetchAllIncidents();
+      await fetchLiveNearbyForCurrent(true);
+    } else {
+      alert(data.detail || "Unable to re-allocate nearest unit.");
+    }
+  } catch (err) {
+    alert("Re-allocation request failed. Please check server connection.");
+  } finally {
+    const b1 = document.getElementById('reallocateNearestBtn');
+    const b2 = document.getElementById('cardReallocateBtn');
+    if (b1) {
+      b1.disabled = false;
+      b1.innerHTML = `<i class="fa-solid fa-location-arrow"></i> Re-allocate Nearest Unit Now`;
+    }
+    if (b2) {
+      b2.disabled = false;
+      b2.innerHTML = `<i class="fa-solid fa-bolt"></i> Dispatch Nearest`;
+    }
+  }
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
+function renderNearestResources(nr) {
+  if (!nr) return;
+  const stations = nr.nearest_stations || [];
+  const hospitals = nr.nearest_hospitals || [];
+  const shelters = nr.nearest_shelters || [];
+
+  const sc = document.getElementById('nrStationsCount');
+  const hc = document.getElementById('nrHospitalsCount');
+  const shc = document.getElementById('nrSheltersCount');
+  if (sc) sc.innerText = stations.length;
+  if (hc) hc.innerText = hospitals.length;
+  if (shc) shc.innerText = shelters.length;
+
+  const summary = document.getElementById('nearestSummaryText');
+  if (summary && stations.length > 0) {
+    const cs = stations[0];
+    const ch = hospitals[0];
+    summary.innerText = `Closest station: ${cs.distance_km.toFixed(2)} km (${cs.eta_minutes.toFixed(1)} mins)` +
+      (ch ? ` • Closest hospital: ${ch.distance_km.toFixed(2)} km` : '');
+  }
+
+  const listEl = document.getElementById('nearestResourcesList');
+  if (listEl) {
+    const items = activeNearbyTab === 'hospitals' ? hospitals : activeNearbyTab === 'shelters' ? shelters : stations;
+    if (!items.length) {
+      listEl.innerHTML = `<div class="text-slate-400 italic col-span-full py-4 text-center">No nearby ${activeNearbyTab} found yet. Click "Find Live Nearby" to search OpenStreetMap.</div>`;
+    } else {
+      listEl.innerHTML = items.map((item, idx) => {
+        const isLive = /OpenStreetMap/i.test(item.source || '');
+        const badgeClass = item.is_assigned
+          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+          : isLive
+            ? 'bg-sky-50 text-sky-700 border-sky-200'
+            : 'bg-slate-100 text-slate-600 border-slate-200';
+        const badgeText = item.is_assigned ? 'DISPATCHED' : (isLive ? 'LIVE OSM' : `#${idx + 1} NEAREST`);
+        const boxClass = activeNearbyTab === 'hospitals'
+          ? 'text-emerald-600 bg-emerald-50 border-emerald-200'
+          : activeNearbyTab === 'shelters'
+            ? 'text-teal-600 bg-teal-50 border-teal-200'
+            : 'text-indigo-600 bg-indigo-50 border-indigo-200';
+        const iGlyph = activeNearbyTab === 'hospitals'
+          ? 'fa-solid fa-hospital'
+          : activeNearbyTab === 'shelters'
+            ? 'fa-solid fa-house-flag'
+            : 'fa-solid fa-building-shield';
+        const telHref = `tel:${String(item.contact_number || '112').replace(/[^0-9+]/g, '')}`;
+        return `
+          <div class="p-3.5 rounded-xl border ${item.is_assigned ? 'border-emerald-300 bg-emerald-50/40' : 'border-slate-200 bg-slate-50/70'} flex flex-col justify-between gap-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-start gap-2.5 min-w-0">
+                <div class="w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 text-sm ${boxClass}"><i class="${iGlyph}"></i></div>
+                <div class="min-w-0">
+                  <div class="font-bold text-slate-900 leading-snug truncate" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+                  <div class="text-[11px] text-slate-500 truncate">${escapeHtml(item.type)}</div>
+                </div>
+              </div>
+              <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0 ${badgeClass}">${badgeText}</span>
+            </div>
+            <div class="text-[11px] text-slate-600 truncate" title="${escapeHtml(item.address)}">
+              <i class="fa-solid fa-location-dot text-slate-400 mr-1"></i>${escapeHtml(item.address)}
+            </div>
+            <div class="flex items-center justify-between pt-1.5 border-t border-slate-200/80 text-[11px]">
+              <span class="font-bold text-slate-900">${Number(item.distance_km).toFixed(2)} km <span class="text-emerald-700 font-semibold">• ~${Number(item.eta_minutes).toFixed(1)} min</span></span>
+              <a href="${telHref}" class="font-mono text-indigo-700 hover:underline font-semibold truncate max-w-[110px]" title="${escapeHtml(item.contact_number)}">
+                <i class="fa-solid fa-phone mr-0.5"></i>${escapeHtml(item.contact_number || '112')}
+              </a>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Plot nearby resources on Leaflet map
+  if (trackMap) {
+    if (!nearbyMarkersLayer) {
+      nearbyMarkersLayer = L.layerGroup().addTo(trackMap);
+    } else {
+      nearbyMarkersLayer.clearLayers();
+    }
+
+    stations.slice(0, 5).forEach(st => {
+      if (st.is_assigned || !st.latitude || !st.longitude) return;
+      const icon = L.divIcon({
+        className: 'nr-st-pin',
+        html: `<div style="background:#4f46e5;width:20px;height:20px;border-radius:6px;border:2px solid white;display:flex;align-items:center;justify-content:center;color:white;font-size:10px;opacity:0.9;"><i class="fa-solid fa-shield-halved"></i></div>`,
+        iconSize: [20, 20]
+      });
+      L.marker([st.latitude, st.longitude], { icon })
+        .bindPopup(`<b>${escapeHtml(st.name)}</b><br>${escapeHtml(st.type)}<br><b>${st.distance_km.toFixed(2)} km</b> (~${st.eta_minutes.toFixed(1)} min)`)
+        .addTo(nearbyMarkersLayer);
+    });
+
+    hospitals.slice(0, 4).forEach(h => {
+      if (!h.latitude || !h.longitude) return;
+      const icon = L.divIcon({
+        className: 'nr-h-pin',
+        html: `<div style="background:#059669;width:20px;height:20px;border-radius:50%;border:2px solid white;display:flex;align-items:center;justify-content:center;color:white;font-size:10px;font-weight:bold;">H</div>`,
+        iconSize: [20, 20]
+      });
+      L.marker([h.latitude, h.longitude], { icon })
+        .bindPopup(`<b>${escapeHtml(h.name)}</b><br>${escapeHtml(h.status || h.type)}<br><b>${h.distance_km.toFixed(2)} km</b> (~${h.eta_minutes.toFixed(1)} min)`)
+        .addTo(nearbyMarkersLayer);
+    });
+
+    shelters.slice(0, 3).forEach(sh => {
+      if (!sh.latitude || !sh.longitude) return;
+      const icon = L.divIcon({
+        className: 'nr-sh-pin',
+        html: `<div style="background:#0d9488;width:19px;height:19px;border-radius:5px;border:2px solid white;display:flex;align-items:center;justify-content:center;color:white;font-size:9px;"><i class="fa-solid fa-house-flag"></i></div>`,
+        iconSize: [19, 19]
+      });
+      L.marker([sh.latitude, sh.longitude], { icon })
+        .bindPopup(`<b>${escapeHtml(sh.name)}</b><br>${escapeHtml(sh.status || sh.type)}<br><b>${sh.distance_km.toFixed(2)} km</b> (~${sh.eta_minutes.toFixed(1)} min)`)
+        .addTo(nearbyMarkersLayer);
+    });
+  }
+}
 
 function detectInterfaceMode() {
   const isCommandCenter = window.location.port === '8001' || window.location.pathname.startsWith('/admin');
@@ -111,6 +336,8 @@ async function fetchAllIncidents() {
       if (chosen && chosen !== currentIncidentCode) {
         currentIncidentCode = chosen;
         hasFitBounds = false;
+        lastNearbyData = null;
+        lastLiveFetchCode = null;
         try {
           localStorage.setItem('lifeline_active_incident', JSON.stringify({ code: chosen }));
         } catch (e) {}
@@ -185,6 +412,8 @@ function setupLookupControls() {
         const foundCode = data.incident.incident_code;
         currentIncidentCode = foundCode;
         hasFitBounds = false;
+        lastNearbyData = null;
+        lastLiveFetchCode = null;
 
         try {
           localStorage.setItem('lifeline_active_incident', JSON.stringify({ code: foundCode }));
@@ -258,6 +487,32 @@ async function fetchIncidentTracker() {
     const unit = data.assigned_unit;
     const disp = data.dispatch;
     const station = data.station;
+
+    // Distant / stale dispatch alert banner
+    const distBanner = document.getElementById('distantDispatchBanner');
+    const distMsg = document.getElementById('distantDispatchMsg');
+    if (distBanner) {
+      if (data.is_distant_dispatch && disp) {
+        distBanner.classList.remove('hidden');
+        if (distMsg) {
+          const closestKm = data.nearest_resources && typeof data.nearest_resources.closest_station_km === 'number'
+            ? `${data.nearest_resources.closest_station_km.toFixed(2)} km`
+            : 'nearby';
+          distMsg.innerText = `Currently assigned unit ${disp.unit_code} is ${disp.distance_km.toFixed(2)} km away (~${disp.travel_time_minutes.toFixed(1)} mins). Nearest available resource is only ${closestKm} away.`;
+        }
+      } else {
+        distBanner.classList.add('hidden');
+      }
+    }
+
+    // Render DB-backed nearest resources immediately, then enrich once with live OSM
+    if (data.nearest_resources && (!lastNearbyData || lastLiveFetchCode !== currentIncidentCode)) {
+      lastNearbyData = data.nearest_resources;
+      renderNearestResources(data.nearest_resources);
+    }
+    if (lastLiveFetchCode !== currentIncidentCode) {
+      fetchLiveNearbyForCurrent(false);
+    }
 
     // Reporter Info Display
     const nameEl = document.getElementById('reporterNameDisplay');

@@ -61,21 +61,36 @@ def execute_dispatch(req: DispatchRequest, db: Session = Depends(get_db)):
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
 
-    # Team selection
+    # Team selection (strictly nearest available team)
     if req.rescue_team_id:
         team = db.query(RescueTeam).filter(RescueTeam.id == req.rescue_team_id).first()
     else:
+        from backend.app.ai.duplicate_detector import haversine_distance_km
         teams = db.query(RescueTeam).filter(RescueTeam.status == "available").all()
-        team = teams[0] if teams else db.query(RescueTeam).first()
+        if not teams:
+            teams = db.query(RescueTeam).all()
+        team = min(
+            teams,
+            key=lambda t: haversine_distance_km(incident.latitude, incident.longitude, t.latitude, t.longitude),
+            default=None,
+        )
 
     if not team:
         raise HTTPException(status_code=400, detail="No rescue team available")
 
-    # Hospital selection
+    # Hospital selection (strictly nearest hospital with available beds)
     if req.hospital_id:
         hospital = db.query(Hospital).filter(Hospital.id == req.hospital_id).first()
     else:
-        hospital = db.query(Hospital).filter(Hospital.available_beds > 0).first()
+        from backend.app.ai.duplicate_detector import haversine_distance_km
+        hosp_pool = db.query(Hospital).filter(Hospital.available_beds > 0).all()
+        if not hosp_pool:
+            hosp_pool = db.query(Hospital).all()
+        hospital = min(
+            hosp_pool,
+            key=lambda h: haversine_distance_km(incident.latitude, incident.longitude, h.latitude, h.longitude),
+            default=None,
+        )
 
     # Calculate route
     route = safe_routing_engine.calculate_safe_route(

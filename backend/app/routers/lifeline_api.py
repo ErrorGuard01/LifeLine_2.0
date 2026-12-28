@@ -24,6 +24,11 @@ from backend.app.ai.duplicate_detector import duplicate_detector
 from backend.app.ai.verification_gate import verification_gate
 from backend.app.ai.priority_classifier import priority_classifier
 from backend.app.ai.safe_routing import safe_routing_engine
+from backend.app.ai.nearby_locator import (
+    ensure_local_resources_for_location,
+    find_nearest_resources,
+    select_best_nearest_unit,
+)
 
 logger = logging.getLogger("lifeline.api")
 router = APIRouter(tags=["LifeLine Unified API"])
@@ -200,18 +205,19 @@ def enrich_incident_payload(inc: Incident, db: Session):
                     "status": st.status
                 }
 
-    # Dispatch lookup
+    # Strictly match DispatchMission for THIS incident first (never leak another incident's mission)
     mission = db.query(DispatchMission).filter(
-        (DispatchMission.incident_id == inc.id) | (DispatchMission.unit_code == inc.assigned_unit_code)
+        DispatchMission.incident_id == inc.id
     ).order_by(DispatchMission.id.desc()).first()
 
     if mission:
+        dist_actual = haversine(station["latitude"], station["longitude"], inc.latitude, inc.longitude) if station else mission.distance_km
         dispatch = {
             "incident_code": inc.incident_code,
             "unit_code": mission.unit_code,
             "station_code": station["station_code"] if station else "STATION-01",
             "station_name": station["name"] if station else "Regional Emergency Base",
-            "distance_km": round(mission.distance_km, 2),
+            "distance_km": round(mission.distance_km if mission.distance_km else dist_actual, 2),
             "travel_time_minutes": round(mission.estimated_time_min, 1),
             "supplies_dispatched": mission.supplies_dispatched,
             "xai_rationale": mission.xai_rationale
@@ -229,6 +235,25 @@ def enrich_incident_payload(inc: Incident, db: Session):
             "supplies_dispatched": assigned_unit["supplies_payload"],
             "xai_rationale": f"Auto-allocated from nearest station '{station['name']}' ({dist_km:.2f} km). ETA: {time_mins:.1f} mins."
         }
+
+    # Include fast DB-backed nearest resources (live OSM lookup happens on /nearby-resources so polling stays instant)
+    nearest_resources = find_nearest_resources(
+        lat=inc.latitude,
+        lon=inc.longitude,
+        db=db,
+        limit_per_group=5,
+        allow_live=False,
+        assigned_unit_code=inc.assigned_unit_code,
+    )
+    closest_avail_km = nearest_resources.get("closest_station_km")
+    current_dist_km = dispatch["distance_km"] if dispatch else None
+    is_distant_dispatch = bool(
+        current_dist_km is not None and (
+            current_dist_km > 50.0 or (
+                closest_avail_km is not None and current_dist_km > max(closest_avail_km + 15.0, closest_avail_km * 3.0)
+            )
+        )
+    )
 
     return {
         "incident": {
@@ -252,7 +277,9 @@ def enrich_incident_payload(inc: Incident, db: Session):
         },
         "assigned_unit": assigned_unit,
         "dispatch": dispatch,
-        "station": station
+        "station": station,
+        "is_distant_dispatch": is_distant_dispatch,
+        "nearest_resources": nearest_resources,
     }
 
 # 6. Citizen Emergency Intake (Multipart Form + Multi-Modal AI Gatekeeper)
@@ -451,40 +478,28 @@ async def report_incident(
     db.add(new_report)
     db.flush()
 
-    # G. Proximity & Capability Geospatial Dispatch Engine
+    # G. Proximity-First Geospatial Dispatch Engine (with live OSM discovery if no local unit < 25 km)
+    try:
+        ensure_local_resources_for_location(latitude, longitude, db, max_acceptable_km=25.0, allow_live=True)
+    except Exception as exc:
+        logger.warning(f"Live nearby resource discovery skipped: {exc}")
+
     avail_units = db.query(Unit).filter(Unit.status == "AVAILABLE").all()
-    chosen_unit = None
-    min_eff_time = float("inf")
-    chosen_dist = 0.0
-    chosen_time = 0.0
+    chosen_unit, chosen_dist, chosen_time, rationale = select_best_nearest_unit(
+        lat=latitude,
+        lon=longitude,
+        available_units=avail_units,
+        corpus_text=corpus_text,
+    )
 
-    corpus_lower = corpus_text.lower()
-
-    for u in avail_units:
-        dist_km = haversine(u.latitude, u.longitude, latitude, longitude)
-        speed = u.speed_kmh or 35.0
-        time_mins = (dist_km / speed) * 60.0
-
-        cap_score = 1.0
-        cap_corpus = f"{u.capabilities} {u.type}".lower()
-
-        if any(w in corpus_lower for w in ["flood", "water", "drown", "submerged", "river", "boat"]) and any(w in cap_corpus for w in ["boat", "flood", "water"]):
-            cap_score += 5.0
-        if any(w in corpus_lower for w in ["fire", "flame", "smoke", "burn", "explosion", "blaze"]) and any(w in cap_corpus for w in ["fire", "foam", "tender", "engine"]):
-            cap_score += 5.0
-        if any(w in corpus_lower for w in ["medical", "injured", "casualty", "bleeding", "hospital", "ambulance", "trauma", "doctor"]) and any(w in cap_corpus for w in ["ambulance", "medic", "trauma", "als", "paramedic"]):
-            cap_score += 5.0
-        if any(w in corpus_lower for w in ["earthquake", "collapse", "debris", "rubble", "trapped", "building"]) and any(w in cap_corpus for w in ["ndrf", "search", "extrication", "cutter", "radar"]):
-            cap_score += 5.0
-        if any(w in corpus_lower for w in ["food", "ration", "hunger", "blanket", "relief", "shelter"]) and any(w in cap_corpus for w in ["relief", "truck", "supplies", "food"]):
-            cap_score += 5.0
-
-        eff_time = time_mins / cap_score
-        if eff_time < min_eff_time:
-            min_eff_time = eff_time
-            chosen_unit = u
-            chosen_dist = dist_km
-            chosen_time = time_mins
+    nearest_resources = find_nearest_resources(
+        lat=latitude,
+        lon=longitude,
+        db=db,
+        limit_per_group=5,
+        allow_live=False,
+        assigned_unit_code=chosen_unit.unit_code if chosen_unit else None,
+    )
 
     if chosen_unit:
         chosen_dist = round(chosen_dist, 2)
@@ -495,8 +510,6 @@ async def report_incident(
         new_incident.assigned_unit_code = chosen_unit.unit_code
         chosen_unit.status = "DISPATCHED"
         chosen_unit.last_dispatch_at = datetime.utcnow()
-
-        rationale = f"Dispatched from nearest station '{chosen_unit.station_name}' ({chosen_dist} km away). Reaching location in estimated fastest travel time of {chosen_time} mins with on-board supplies: {chosen_unit.supplies_payload}."
 
         mission = DispatchMission(
             incident_id=new_incident.id,
@@ -524,6 +537,7 @@ async def report_incident(
             "distance_km": chosen_dist,
             "travel_time_minutes": chosen_time,
             "supplies_dispatched": chosen_unit.supplies_payload,
+            "nearest_resources": nearest_resources,
             "message": f"Disaster verified. Nearest rescue station '{chosen_unit.station_name}' has immediately dispatched {chosen_unit.type} ({chosen_unit.unit_code}) with essential life-saving supplies ({chosen_dist} km away). ETA: {chosen_time} mins."
         }
     else:
@@ -535,6 +549,7 @@ async def report_incident(
             "severity_level": composite_sev,
             "is_duplicate": False,
             "is_dispatched": False,
+            "nearest_resources": nearest_resources,
             "message": "Incident report verified and logged. All emergency units currently engaged; queued for next returning response team."
         }
 
@@ -578,34 +593,33 @@ def assign_manual(payload: AssignManualRequest, db: Session = Depends(get_db)):
         "rationale": rationale
     }
 
-# 8. Automated Multi-Incident Resource Allocation Solver
+# 8. Automated Multi-Incident Resource Allocation Solver (strict proximity-first)
 @router.post("/ml/optimize-dispatch")
 def optimize_dispatch(db: Session = Depends(get_db)):
     unassigned = db.query(Incident).filter(Incident.status.in_(["QUEUED", "verifying", "verified"])).all()
-    available_units = db.query(Unit).filter(Unit.status == "AVAILABLE").all()
-
-    if not unassigned or not available_units:
-        return {"dispatch_plan": [], "message": "No unassigned incidents or available units."}
+    if not unassigned:
+        return {"dispatch_plan": [], "message": "No unassigned incidents."}
 
     unassigned.sort(key=lambda x: (x.composite_severity or 3.0), reverse=True)
     assigned_unit_ids = set()
     dispatch_plan = []
 
     for inc in unassigned:
-        best_unit = None
-        min_time = float("inf")
-        best_dist = 0.0
-
-        for u in available_units:
-            if u.unit_code in assigned_unit_ids:
-                continue
-            dist_km = haversine(u.latitude, u.longitude, inc.latitude, inc.longitude)
-            time_mins = (dist_km / max(u.speed_kmh, 20.0)) * 60.0
-
-            if time_mins < min_time:
-                min_time = time_mins
-                best_unit = u
-                best_dist = dist_km
+        try:
+            ensure_local_resources_for_location(inc.latitude, inc.longitude, db, max_acceptable_km=25.0, allow_live=True)
+        except Exception:
+            pass
+        available_units = [
+            u for u in db.query(Unit).filter(Unit.status == "AVAILABLE").all()
+            if u.unit_code not in assigned_unit_ids
+        ]
+        corpus = f"{inc.category or ''} {inc.disaster_type or ''} {inc.description or ''} {inc.demands or ''} {inc.needs or ''}"
+        best_unit, best_dist, min_time, rationale = select_best_nearest_unit(
+            lat=inc.latitude,
+            lon=inc.longitude,
+            available_units=available_units,
+            corpus_text=corpus,
+        )
 
         if best_unit:
             assigned_unit_ids.add(best_unit.unit_code)
@@ -616,8 +630,6 @@ def optimize_dispatch(db: Session = Depends(get_db)):
             inc.assigned_unit_code = best_unit.unit_code
             best_unit.status = "DISPATCHED"
             best_unit.last_dispatch_at = datetime.utcnow()
-
-            rationale = f"Unit {best_unit.unit_code} assigned: Shortest travel time of {min_time} mins to priority incident (Severity {inc.composite_severity:.1f})."
 
             mission = DispatchMission(
                 incident_id=inc.id,
@@ -643,6 +655,102 @@ def optimize_dispatch(db: Session = Depends(get_db)):
 
     db.commit()
     return {"dispatch_plan": dispatch_plan}
+
+
+# 8b. Re-allocate Nearest Available Resource to an Existing Incident (fixes distant legacy dispatches!)
+@router.post("/incidents/{code}/reallocate-nearest")
+def reallocate_nearest(code: str, db: Session = Depends(get_db)):
+    inc = db.query(Incident).filter(
+        (Incident.incident_code == code) | (Incident.id == int(code) if code.isdigit() else False)
+    ).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found.")
+
+    # Free previously assigned unit if one exists so it's not stranded
+    old_unit_code = inc.assigned_unit_code
+    if old_unit_code:
+        old_u = db.query(Unit).filter(Unit.unit_code == old_unit_code).first()
+        if old_u:
+            old_u.status = "AVAILABLE"
+
+    # Discover real local OpenStreetMap stations/units if none exist within 25 km
+    try:
+        ensure_local_resources_for_location(inc.latitude, inc.longitude, db, max_acceptable_km=25.0, allow_live=True)
+    except Exception as exc:
+        logger.warning(f"Live nearby resource discovery skipped during reallocation: {exc}")
+
+    avail_units = db.query(Unit).filter(Unit.status == "AVAILABLE").all()
+    corpus = f"{inc.category or ''} {inc.disaster_type or ''} {inc.description or ''} {inc.demands or ''} {inc.needs or ''}"
+    best_unit, best_dist, best_time, rationale = select_best_nearest_unit(
+        lat=inc.latitude,
+        lon=inc.longitude,
+        available_units=avail_units,
+        corpus_text=corpus,
+    )
+    if not best_unit:
+        raise HTTPException(status_code=400, detail="No emergency units available for reallocation.")
+
+    best_dist = round(best_dist, 2)
+    best_time = round(best_time, 1)
+    inc.status = "DISPATCHED"
+    inc.assigned_unit_code = best_unit.unit_code
+    best_unit.status = "DISPATCHED"
+    best_unit.last_dispatch_at = datetime.utcnow()
+
+    mission = DispatchMission(
+        incident_id=inc.id,
+        unit_code=best_unit.unit_code,
+        status="dispatched",
+        distance_km=best_dist,
+        estimated_time_min=best_time,
+        supplies_dispatched=best_unit.supplies_payload,
+        xai_rationale=f"Re-allocated nearest resource: {rationale}",
+    )
+    db.add(mission)
+    db.commit()
+
+    payload = enrich_incident_payload(inc, db)
+    payload["reallocated_from"] = old_unit_code
+    payload["message"] = (
+        f"Re-allocated nearest unit {best_unit.unit_code} from '{best_unit.station_name}' "
+        f"({best_dist} km away, ETA {best_time} mins)."
+    )
+    return payload
+
+
+# 8c. Nearest Resources for an Incident (includes live OpenStreetMap Overpass enrichment)
+@router.get("/incidents/{code}/nearby-resources")
+def get_incident_nearby_resources(code: str, db: Session = Depends(get_db)):
+    inc = db.query(Incident).filter(
+        (Incident.incident_code == code) | (Incident.id == int(code) if code.isdigit() else False)
+    ).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found.")
+
+    try:
+        ensure_local_resources_for_location(inc.latitude, inc.longitude, db, max_acceptable_km=25.0, allow_live=True)
+    except Exception:
+        pass
+
+    return find_nearest_resources(
+        lat=inc.latitude,
+        lon=inc.longitude,
+        db=db,
+        limit_per_group=6,
+        allow_live=True,
+        assigned_unit_code=inc.assigned_unit_code,
+    )
+
+
+# 8d. Nearest Resources for Any Coordinates (used by citizen map/intake preview)
+@router.get("/nearby-resources")
+def get_nearby_resources_by_coords(
+    lat: float = Query(...),
+    lon: float = Query(...),
+    live: bool = Query(True),
+    db: Session = Depends(get_db),
+):
+    return find_nearest_resources(lat=lat, lon=lon, db=db, limit_per_group=6, allow_live=live)
 
 # 9. Response Units
 @router.get("/units")

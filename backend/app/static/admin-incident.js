@@ -56,6 +56,7 @@ async function fetchIncidentDetails() {
     const disp = data.dispatch;
     const station = data.station;
     currentIncidentData = inc;
+    fetchUnits();
 
     document.getElementById('descriptionText').innerText = inc.description || "No situation description provided.";
     document.getElementById('demandsText').innerText = inc.demands || "Standard Disaster Emergency Relief";
@@ -149,14 +150,33 @@ async function fetchUnits() {
   try {
     const res = await fetch('/api/units');
     const data = await res.json();
-    const units = data.units || [];
+    let units = data.units || [];
+
+    // Sort units strictly by nearest distance to the incident
+    if (currentIncidentData && !isNaN(currentIncidentData.latitude) && !isNaN(currentIncidentData.longitude)) {
+      const iLat = currentIncidentData.latitude;
+      const iLon = currentIncidentData.longitude;
+      const hav = (lat1, lon1, lat2, lon2) => {
+        const R = 6371.0;
+        const dLat = (lat2 - lat1) * Math.PI / 180;
+        const dLon = (lon2 - lon1) * Math.PI / 180;
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      };
+      units = units.map(u => {
+        const d = hav(u.latitude, u.longitude, iLat, iLon);
+        const eta = (d / Math.max(u.speed_kmh || 40, 15)) * 60;
+        return { ...u, _distKm: d, _etaMin: eta };
+      }).sort((a, b) => a._distKm - b._distKm);
+    }
 
     const select = document.getElementById('unitSelect');
-    select.innerHTML = units.map(u => `
-      <option value="${u.unit_code}">
-        ${u.unit_code} - ${u.type} [${u.station_name || 'Station'}] (${u.status})
-      </option>
-    `).join('');
+    select.innerHTML = units.map(u => {
+      const distTag = typeof u._distKm === 'number' ? `[${u._distKm.toFixed(1)} km • ~${u._etaMin.toFixed(0)}m] ` : '';
+      return `<option value="${u.unit_code}">
+        ${distTag}${u.unit_code} - ${u.type} [${u.station_name || 'Station'}] (${u.status})
+      </option>`;
+    }).join('');
   } catch (err) {
     console.error("Error fetching units:", err);
   }

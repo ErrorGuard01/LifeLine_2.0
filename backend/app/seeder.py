@@ -8,15 +8,156 @@ from backend.app.models.models import (
 )
 from backend.app.routers.auth import hash_password
 
+REGIONAL_HUBS = [
+    # Northeast India (Assam / Meghalaya / Tripura / Manipur)
+    ("GHY", "Guwahati", "Assam", 26.1445, 91.7362, "+91 361-2540101", "GMCH Trauma Hospital", "Guwahati Relief Camp"),
+    ("BNG", "Bongaigaon & Goalpara", "Assam", 26.1850, 90.5620, "+91 3664-222101", "Bongaigaon Civil Hospital", "Goalpara Flood Relief Shelter"),
+    ("SHL", "Shillong", "Meghalaya", 25.5788, 91.8933, "+91 364-2224101", "NEIGRIHMS Trauma Center", "Shillong Civil Defense Shelter"),
+    ("AGT", "Agartala", "Tripura", 23.8315, 91.2868, "+91 381-2325101", "GBP Medical College Hospital", "Agartala Relief Camp"),
+    ("IMP", "Imphal", "Manipur", 24.8170, 93.9368, "+91 385-2440101", "RIMS Trauma Center", "Imphal Community Shelter"),
+    # East India
+    ("CCU", "Kolkata", "West Bengal", 22.5726, 88.3639, "+91 33-22440101", "SSKM Trauma Care Center", "Kolkata Disaster Shelter"),
+    ("SLG", "Siliguri", "West Bengal", 26.7271, 88.3953, "+91 353-2524101", "North Bengal Medical College", "Siliguri Relief Hub"),
+    ("PAT", "Patna", "Bihar", 25.5941, 85.1376, "+91 612-2222101", "PMCH Emergency Hospital", "Patna Flood Relief Camp"),
+    ("BBI", "Bhubaneswar", "Odisha", 20.2961, 85.8245, "+91 674-2300101", "AIIMS Bhubaneswar Trauma", "Odisha Cyclone Shelter"),
+    ("IXR", "Ranchi", "Jharkhand", 23.3441, 85.3096, "+91 651-2244101", "RIMS Ranchi Hospital", "Ranchi Relief Shelter"),
+    # West & Central India
+    ("BOM", "Mumbai", "Maharashtra", 19.0760, 72.8777, "+91 22-22694101", "KEM Trauma Center", "Mumbai BMC Relief Shelter"),
+    ("PNQ", "Pune", "Maharashtra", 18.5204, 73.8567, "+91 20-26124101", "Sassoon General Hospital", "Pune Disaster Shelter"),
+    ("AMD", "Ahmedabad", "Gujarat", 23.0225, 72.5714, "+91 79-22144101", "Civil Hospital Trauma Center", "Ahmedabad Relief Camp"),
+    ("JAI", "Jaipur", "Rajasthan", 26.9124, 75.7873, "+91 141-2614101", "SMS Trauma Hospital", "Jaipur Relief Shelter"),
+    ("BHO", "Bhopal", "Madhya Pradesh", 23.2599, 77.4126, "+91 755-2424101", "Hamidia Emergency Hospital", "Bhopal Relief Shelter"),
+    ("RPR", "Raipur", "Chhattisgarh", 21.2514, 81.6296, "+91 771-2234101", "AIIMS Raipur Trauma Center", "Raipur Relief Camp"),
+    # North India
+    ("LKO", "Lucknow", "Uttar Pradesh", 26.8467, 80.9462, "+91 522-2254101", "KGMU Trauma Center", "Lucknow Relief Shelter"),
+    ("IXC", "Chandigarh", "Chandigarh", 30.7333, 76.7794, "+91 172-2744101", "PGIMER Trauma Center", "Chandigarh Civil Shelter"),
+    ("DED", "Dehradun", "Uttarakhand", 30.3165, 78.0322, "+91 135-2714101", "AIIMS Rishikesh / Doon Hospital", "Dehradun Hill Rescue Shelter"),
+    ("SXR", "Srinagar", "Jammu & Kashmir", 34.0837, 74.7973, "+91 194-2454101", "SMHS Trauma Hospital", "Srinagar Relief Shelter"),
+    # South India
+    ("BLR", "Bengaluru", "Karnataka", 12.9716, 77.5946, "+91 80-22974101", "NIMHANS / Victoria Hospital", "Bengaluru Relief Shelter"),
+    ("MAA", "Chennai", "Tamil Nadu", 13.0827, 80.2707, "+91 44-25304101", "RGGGH Trauma Center", "Chennai Cyclone Shelter"),
+    ("HYD", "Hyderabad", "Telangana", 17.3850, 78.4867, "+91 40-24604101", "Osmania General Hospital", "Hyderabad Relief Camp"),
+    ("COK", "Kochi", "Kerala", 9.9312, 76.2673, "+91 484-2354101", "Ernakulam General Hospital", "Kochi Flood Relief Shelter"),
+    ("VTZ", "Visakhapatnam", "Andhra Pradesh", 17.6868, 83.2185, "+91 891-2564101", "KGH Trauma Hospital", "Vizag Cyclone Shelter"),
+]
+
+
+def ensure_regional_hubs(db: Session):
+    """Idempotently seed pan-India regional fallback depots, units, hospitals & shelters."""
+    added = 0
+    existing_st_codes = {s.station_code for s in db.query(EmergencyStation.station_code).all()}
+    existing_u_codes = {u.unit_code for u in db.query(Unit.unit_code).all()}
+    existing_sh_codes = {s.shelter_code for s in db.query(Shelter.shelter_code).all()}
+    existing_hosp_names = {h.name for h in db.query(Hospital.name).all()}
+
+    for code, city, state, lat, lon, phone, hosp_name, shelter_name in REGIONAL_HUBS:
+        # 1. Fire & Multi-Hazard Rescue Station + Unit
+        st_fire = f"STATION-FIRE-{code}"
+        if st_fire not in existing_st_codes:
+            db.add(EmergencyStation(
+                station_code=st_fire,
+                name=f"{city} Central Fire & Disaster Rescue Station",
+                station_type="Fire & Multi-Hazard Rescue",
+                address=f"Central Emergency Complex, {city}, {state}",
+                contact_number=phone,
+                latitude=lat + 0.008,
+                longitude=lon + 0.006,
+                stockpile_supplies="20x Foam Cannons, 10x Hydraulic Cutters, Thermal Cameras, Ladders, Fire Suits",
+                status="ACTIVE",
+            ))
+            added += 1
+        u_fire = f"FIRE-{code}-01"
+        if u_fire not in existing_u_codes:
+            db.add(Unit(
+                unit_code=u_fire,
+                station_code=st_fire,
+                station_name=f"{city} Central Fire & Disaster Rescue Station",
+                type="Heavy Rescue Fire Tender & Multi-Hazard Unit",
+                capabilities="fire,burns,smoke,flames,explosion,chemical,blaze,trapped,collapse,earthquake,general",
+                supplies_payload="3000L Water Tank, Foam Extinguishers, Hydraulic Cutters, Rescue Ladder, Fire Blankets",
+                capacity=6,
+                speed_kmh=42.0,
+                latitude=lat + 0.008,
+                longitude=lon + 0.006,
+                status="AVAILABLE",
+            ))
+
+        # 2. Flood / Medical / NDRF Rapid Response Station + Unit
+        st_med = f"STATION-MED-{code}"
+        if st_med not in existing_st_codes:
+            db.add(EmergencyStation(
+                station_code=st_med,
+                name=f"{city} District Trauma, Flood & Rapid Response Base",
+                station_type="Trauma EMS & Flood Evacuation",
+                address=f"District Disaster Management Hub, {city}, {state}",
+                contact_number=phone,
+                latitude=lat - 0.007,
+                longitude=lon - 0.006,
+                stockpile_supplies="Oxygen Cylinders, Trauma Kits, Inflatable Rescue Boats, Lifejackets, Relief Rations",
+                status="ACTIVE",
+            ))
+            added += 1
+        u_med = f"EMERG-{code}-01"
+        if u_med not in existing_u_codes:
+            db.add(Unit(
+                unit_code=u_med,
+                station_code=st_med,
+                station_name=f"{city} District Trauma, Flood & Rapid Response Base",
+                type="ALS Trauma Ambulance & Flood/Relief Squad",
+                capabilities="medical,trauma,first-aid,injuries,hospital,ambulance,flood,water,boat,drowning,submerged,food,ration,relief,blanket,shelter,general",
+                supplies_payload="Oxygen Cylinders, AED Defibrillator, Trauma Kits, Inflatable Raft, Lifejackets, Water & Food Packs",
+                capacity=6,
+                speed_kmh=48.0,
+                latitude=lat - 0.007,
+                longitude=lon - 0.006,
+                status="AVAILABLE",
+            ))
+
+        # 3. Hospital
+        if hosp_name not in existing_hosp_names:
+            db.add(Hospital(
+                name=hosp_name,
+                latitude=lat - 0.012,
+                longitude=lon + 0.010,
+                address=f"{city}, {state}",
+                phone=phone,
+                total_beds=220,
+                available_beds=42,
+                icu_total=28,
+                icu_available=7,
+                trauma_level=1,
+                has_burn_unit=True,
+                status="operational",
+            ))
+
+        # 4. Shelter
+        sh_code = f"SHELTER-{code}"
+        if sh_code not in existing_sh_codes:
+            db.add(Shelter(
+                shelter_code=sh_code,
+                name=shelter_name,
+                latitude=lat + 0.014,
+                longitude=lon - 0.012,
+                total_capacity=400,
+                occupied_beds=65,
+                status="ACTIVE",
+            ))
+
+    if added > 0:
+        db.commit()
+        print(f"Seeded {added} pan-India regional emergency stations and attached response assets.")
+
+
 def seed_database():
     """Seed comprehensive Life Line project report & enterprise stations/units/incidents."""
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
 
     try:
-        # Check if stations exist
+        # Check if core NCR stations exist
         if db.query(EmergencyStation).first() is not None:
-            print("Database stations already seeded.")
+            ensure_regional_hubs(db)
+            print("Database stations already seeded (regional hubs verified).")
             return
 
         print("Seeding database with Life Line stations, units, shelters, incidents, and users...")
@@ -366,6 +507,7 @@ def seed_database():
         db.add_all(tasks)
 
         db.commit()
+        ensure_regional_hubs(db)
         print("Database seeded successfully with all stations, units, shelters, incidents, and tasks!")
 
     except Exception as e:
